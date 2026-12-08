@@ -82,13 +82,19 @@ Backspace 7
 Tab
 Sleep 600ms
 
-# --- Scene 6: background hand-offs folded into one (+N) row ---
+# --- Scene 6: background hand-offs sit open under one head; z folds them into
+# one (+N) row. The last z leaves them folded, so the later scenes' Down counts
+# keep addressing the same rows ---
 Down 6
-Sleep 800ms
+Sleep 1.6s
 Ctrl+X
 Sleep 300ms
 Type "z"
 Sleep 2s
+Ctrl+X
+Sleep 300ms
+Type "z"
+Sleep 1.6s
 Ctrl+X
 Sleep 300ms
 Type "z"

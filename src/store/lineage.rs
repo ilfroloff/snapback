@@ -162,9 +162,9 @@ fn find(parent: &mut [usize], mut x: usize) -> usize {
 /// that is no boundary is not listed, so it links nothing), and its root is the
 /// ORIGINAL one: the single root that no file lists AFTER another root. Roots are
 /// only ever added after the original, so a new fork cannot change that answer,
-/// whatever its id or age, and a lineage kept expanded in `App::expanded` stays
-/// expanded across the reload that adds it. A file that breaks that premise is
-/// the next paragraph's case.
+/// whatever its id or age, and a lineage the user folded in `App::folded_lineages`
+/// stays folded, and any other stays open, across the reload that adds it. A file
+/// that breaks that premise is the next paragraph's case.
 /// With the parent's file gone its forks still share their boundary root, and
 /// that root is then the original they can see.
 ///
@@ -244,7 +244,7 @@ fn resolved_roots(sessions: &[Session]) -> Vec<Option<String>> {
 ///
 /// TWO groupings in this module deliberately do NOT come through here, because
 /// both need the `LineageKey` ITSELF, which this throws away: [`fold`] must
-/// consult `expanded` BY KEY, and [`lost_agent_bindings`] must reach each
+/// consult `folded` BY KEY, and [`lost_agent_bindings`] must reach each
 /// lineage's own root. Each hand-rolls its own keyed map, so this is the grouping
 /// rule's SHARED home, not its ONLY one — THREE loops read [`lineage_key`], and a
 /// change to the rule must be mirrored across all three. [`lineage_key`] is where
@@ -453,13 +453,14 @@ pub fn lost_agent_bindings(sessions: &[Session]) -> HashSet<String> {
     flagged
 }
 
-/// Fold every collapsed lineage in `filtered` down to its head, and gather every
-/// expanded one's members beneath theirs.
+/// Fold every lineage whose key is in `folded` down to its head, and gather every
+/// other lineage's members beneath theirs.
 ///
 /// Folding happens at the `filtered` (display list) level, so selection, scroll
 /// clamping and the wheel keep operating on visible rows alone and need no
-/// knowledge of lineages. A lineage whose key is in `expanded` keeps every
-/// member; so does a lineage with only one member, which has nothing to hide.
+/// knowledge of lineages. A lineage whose key is NOT in `folded` keeps every
+/// member (an empty `folded` opens them all); so does a lineage with only one
+/// member, which has nothing to hide.
 ///
 /// # Ordering
 ///
@@ -490,7 +491,7 @@ pub fn lost_agent_bindings(sessions: &[Session]) -> HashSet<String> {
 /// sorts a group newest-first (`App::order_filtered`, the same key as
 /// [`member_rank`]), so the newest member is the lineage's FIRST row in it and
 /// every other member only ever moves UP into its slot.
-pub fn fold(sessions: &[Session], filtered: &[usize], expanded: &HashSet<LineageKey>) -> Folded {
+pub fn fold(sessions: &[Session], filtered: &[usize], folded: &HashSet<LineageKey>) -> Folded {
     // Collect each lineage's members. A session with no derivable key has no
     // lineage and joins none, so it can never be folded or moved (FAIL-SOFT).
     let mut members: HashMap<LineageKey, Vec<usize>> = HashMap::new();
@@ -501,11 +502,11 @@ pub fn fold(sessions: &[Session], filtered: &[usize], expanded: &HashSet<Lineage
     }
 
     let mut hidden: HashMap<usize, usize> = HashMap::new();
-    // Newest member -> the rows drawn in its slot: the head, then (expanded only)
-    // every other member.
+    // Newest member -> the rows drawn in its slot: the head, then (an open lineage
+    // only) every other member.
     let mut runs: HashMap<usize, Vec<usize>> = HashMap::new();
     // Every member of a multi-member lineage but the newest: dropped where it sits,
-    // then either left out (collapsed) or re-emitted in the newest's slot.
+    // then either left out (folded) or re-emitted in the newest's slot.
     let mut displaced: HashSet<usize> = HashSet::new();
     for (key, group) in &members {
         // A lineage of one has nothing to hide and nothing to gather.
@@ -517,11 +518,11 @@ pub fn fold(sessions: &[Session], filtered: &[usize], expanded: &HashSet<Lineage
         displaced.extend(group.iter().copied().filter(|&i| i != slot));
         let mut rest: Vec<usize> = group.iter().copied().filter(|&i| i != head).collect();
         let mut run = vec![head];
-        if expanded.contains(key) {
+        if folded.contains(key) {
+            hidden.insert(head, rest.len());
+        } else {
             rest.sort_by_key(|&i| member_rank(&sessions[i]));
             run.extend(rest);
-        } else {
-            hidden.insert(head, rest.len());
         }
         runs.insert(slot, run);
     }
@@ -586,8 +587,11 @@ mod tests {
     /// lineage at all.
     const BRANCH: &str = "feature/fold-fork-lineages";
 
-    fn expanded(keys: &[LineageKey]) -> HashSet<LineageKey> {
-        keys.iter().cloned().collect()
+    /// The `folded` set that folds every lineage `sessions` holds: the board's
+    /// default is the EMPTY set (every lineage open), so a fixture that wants the
+    /// `(+N)` shape has to ask for it.
+    fn every_lineage_folded(sessions: &[Session]) -> HashSet<LineageKey> {
+        sessions.iter().filter_map(lineage_key).collect()
     }
 
     /// Read a display list back as `session_id`s: an ordering assertion has to
@@ -660,7 +664,7 @@ mod tests {
     fn a_lone_session_is_never_folded() {
         let sessions = vec![session("solo", "main", Some("root-1"), Some(100))];
 
-        let folded = fold(&sessions, &[0], &HashSet::new());
+        let folded = fold(&sessions, &[0], &every_lineage_folded(&sessions));
 
         assert_eq!(folded.visible, vec![0]);
         assert!(
@@ -689,7 +693,7 @@ mod tests {
             ),
         ];
 
-        let folded = fold(&sessions, &[1, 0], &HashSet::new());
+        let folded = fold(&sessions, &[1, 0], &every_lineage_folded(&sessions));
 
         assert_eq!(
             folded.visible,
@@ -719,7 +723,7 @@ mod tests {
                 Some(200),
             ),
         ];
-        let open = expanded(&[lineage_key(&sessions[1]).unwrap()]);
+        let open = HashSet::new();
 
         let folded = fold(&sessions, &[1, 0], &open);
 
@@ -760,7 +764,7 @@ mod tests {
             0,
             "the fixture's head must be the bg copy"
         );
-        let open = expanded(&[lineage_key(&sessions[0]).unwrap()]);
+        let open = HashSet::new();
 
         let folded = fold(&sessions, &incoming, &open);
 
@@ -792,7 +796,7 @@ mod tests {
             session("mid", BRANCH, Some("fork-root"), Some(150)),
             session("fg", BRANCH, Some("fork-root"), Some(100)),
         ];
-        let open = expanded(&[lineage_key(&sessions[0]).unwrap()]);
+        let open = HashSet::new();
 
         let folded = fold(&sessions, &[0, 2, 1], &open);
 
@@ -818,10 +822,7 @@ mod tests {
             session("b-child", "master", Some("root-b"), Some(50)),
         ];
         let incoming = vec![0, 1, 2, 3, 4];
-        let open = expanded(&[
-            lineage_key(&sessions[0]).unwrap(),
-            lineage_key(&sessions[2]).unwrap(),
-        ]);
+        let open = HashSet::new();
         // The heads, in the order the board ranked them by timestamp.
         let heads = ["a-head", "interloper", "b-head"];
         let head_order = |visible: &[usize]| -> Vec<String> {
@@ -831,9 +832,9 @@ mod tests {
                 .collect()
         };
 
-        let all_folded = fold(&sessions, &incoming, &HashSet::new());
+        let all_folded = fold(&sessions, &incoming, &every_lineage_folded(&sessions));
         let all_open = fold(&sessions, &incoming, &open);
-        let refolded = fold(&sessions, &incoming, &HashSet::new());
+        let refolded = fold(&sessions, &incoming, &every_lineage_folded(&sessions));
 
         assert_eq!(head_order(&all_folded.visible), heads);
         assert_eq!(
@@ -871,7 +872,7 @@ mod tests {
             ),
         ];
 
-        let folded = fold(&sessions, &[1, 0], &HashSet::new());
+        let folded = fold(&sessions, &[1, 0], &every_lineage_folded(&sessions));
 
         assert_eq!(
             folded.visible,
@@ -895,7 +896,7 @@ mod tests {
             session("no-root-b", "main", None, Some(200)),
         ];
 
-        let folded = fold(&sessions, &[1, 0], &HashSet::new());
+        let folded = fold(&sessions, &[1, 0], &every_lineage_folded(&sessions));
 
         assert_eq!(lineage_key(&sessions[0]), None);
         assert_eq!(
@@ -935,7 +936,7 @@ mod tests {
             1,
             "the head is the newest member, not the one with the most messages"
         );
-        let folded = fold(&sessions, &[1, 0], &HashSet::new());
+        let folded = fold(&sessions, &[1, 0], &every_lineage_folded(&sessions));
         assert_eq!(
             folded.visible,
             vec![1],
@@ -1004,14 +1005,14 @@ mod tests {
 
         assert_eq!(head_of(&sessions, &[0, 1, 3, 4]), 4, "the parent is head");
 
-        let folded = fold(&sessions, &incoming, &HashSet::new());
+        let folded = fold(&sessions, &incoming, &every_lineage_folded(&sessions));
         assert_eq!(
             ids(&sessions, &folded.visible),
             vec!["parent", "interloper"]
         );
         assert_eq!(folded.hidden.get(&4).copied(), Some(3));
 
-        let open = expanded(&[lineage_key(&sessions[4]).unwrap()]);
+        let open = HashSet::new();
         let folded = fold(&sessions, &incoming, &open);
         assert_eq!(
             ids(&sessions, &folded.visible),
@@ -1031,7 +1032,7 @@ mod tests {
         ];
 
         assert_eq!(head_of(&sessions, &[0, 1]), 0);
-        let folded = fold(&sessions, &[1, 0], &HashSet::new());
+        let folded = fold(&sessions, &[1, 0], &every_lineage_folded(&sessions));
         assert_eq!(ids(&sessions, &folded.visible), vec!["original"]);
         assert_eq!(folded.hidden.get(&0).copied(), Some(1));
     }
@@ -1073,13 +1074,13 @@ mod tests {
         ];
         let incoming = vec![0, 1, 2];
 
-        let folded = fold(&sessions, &incoming, &HashSet::new());
+        let folded = fold(&sessions, &incoming, &every_lineage_folded(&sessions));
         assert_eq!(
             ids(&sessions, &folded.visible),
             vec!["parent", "interloper"]
         );
 
-        let open = expanded(&[lineage_key(&sessions[2]).unwrap()]);
+        let open = HashSet::new();
         let folded = fold(&sessions, &incoming, &open);
         assert_eq!(
             ids(&sessions, &folded.visible),
@@ -1445,12 +1446,12 @@ mod tests {
         );
     }
 
-    /// A new fork must not move the root, or `App::expanded` (keyed by
+    /// A new fork must not move the root, or `App::folded_lineages` (keyed by
     /// `LineageKey`) would lose the lineage on the reload that brings the fork in.
     /// Pinned end to end through `fold`: the key taken BEFORE the fork exists
-    /// still expands the lineage AFTER it does.
+    /// still folds the lineage AFTER it does.
     #[test]
-    fn a_new_fork_does_not_change_the_resolved_root_or_collapse_an_expanded_group() {
+    fn a_new_fork_does_not_change_the_resolved_root_or_unfold_a_folded_group() {
         let before = resolved(vec![
             rooted("parent", &["r1", "r2"], 300),
             rooted("fork-a", &["r2"], 200),
@@ -1467,13 +1468,20 @@ mod tests {
 
         assert_eq!(lineage_key(&after[0]).unwrap(), key);
         assert_eq!(lineage_key(&after[2]).unwrap(), key);
-        let folded = fold(&after, &[2, 0, 1], &expanded(&[key]));
+        let folded = fold(&after, &[2, 0, 1], &HashSet::from([key]));
         assert_eq!(
             folded.visible.len(),
-            3,
-            "the expanded lineage keeps every member"
+            1,
+            "the key taken before the fork still folds the lineage after it"
         );
-        assert!(folded.hidden.is_empty());
+        assert_eq!(folded.hidden.get(&2), Some(&2));
+        let open = fold(&after, &[2, 0, 1], &HashSet::new());
+        assert_eq!(
+            open.visible.len(),
+            3,
+            "an unfolded lineage keeps every member"
+        );
+        assert!(open.hidden.is_empty());
     }
 
     /// With the parent's file gone the forks still share the boundary root they
@@ -1612,7 +1620,7 @@ mod tests {
 
         assert_eq!(lineage_key(&sessions[2]), None);
         assert_eq!(sessions[2].lineage_root, None);
-        let folded = fold(&sessions, &[0, 2, 1], &HashSet::new());
+        let folded = fold(&sessions, &[0, 2, 1], &every_lineage_folded(&sessions));
         assert_eq!(ids(&sessions, &folded.visible), vec!["parent", "rootless"]);
         assert_eq!(folded.hidden.get(&0), Some(&1));
     }

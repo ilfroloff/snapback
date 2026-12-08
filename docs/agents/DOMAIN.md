@@ -916,7 +916,7 @@ The twins are also **not redundant**, so they must never be hidden outright: the
 bg copy is what makes `claude -r` refuse (the reason `src/agents.rs` exists), so
 the **stalled ancestor is the only plain-resumable copy** of that conversation.
 Hiding it irrecoverably would remove a real capability; hence a reversible fold
-(`Ctrl-X z`) rather than a filter.
+(`Ctrl-X z`, lineages open by default) rather than a filter.
 
 #### `sessionKind`
 
@@ -1015,8 +1015,8 @@ conversation's original root, shared by two files, never merges them into one
 delete/move set. The conversation's root is the ORIGINAL one: the one root that no file lists AFTER another root. That is
 structural, so nothing a new member brings can move it: a fork's id, age or
 boundary roots never change which root comes first in the parent's file. Hence
-`App::expanded` (keyed by `LineageKey`) keeps an expanded lineage open across
-the reload that brings a new fork in. No smallest-id tie-break exists to break
+`App::folded_lineages` (keyed by `LineageKey`) keeps a lineage the user folded
+folded across the reload that brings a new fork in. No smallest-id tie-break exists to break
 that.
 
 The stability rests on one premise: roots are only ever added AFTER the original,
@@ -1024,8 +1024,8 @@ so the original is the one root no file lists after another. A new file that lis
 a FRESH root before a shared boundary root breaks it: the conversation then has
 two originals (the first file's and the fresh one), and by the no-single-original
 rule below each session falls back to its own first root. A fork whose only root
-is the shared boundary then keys on that boundary, apart from its parent, so an
-expanded lineage loses that fork on the reload that brings the file in. It fails
+is the shared boundary then keys on that boundary, apart from its parent, so a
+folded lineage loses that fork on the reload that brings the file in. It fails
 toward a NARROWER grouping and never a wider one: no two sessions share a key they
 did not share before. A unit test pins the transition
 (`a_file_listing_a_fresh_root_before_the_shared_one_narrows_the_grouping`). As
@@ -1066,8 +1066,13 @@ row under its own branch's head.
 
 #### What the fold does
 
-Each collapsed lineage shows one **head** wearing a `(+N)` marker for the members
-it stands in for. The head is the **newest member that is not a
+Every lineage starts OPEN: a **head** with its other members drawn `↳` beneath
+it, background hand-off copies included, and no `(+N)`. A lineage the user folded
+(`Ctrl-X z`) shows its head alone, wearing a `(+N)` marker for the members it
+stands in for. The fold lasts for the current run only: `App::folded_lineages`
+holds the folded keys in memory, keyed by `LineageKey` and never by an index so it
+survives reloads, and nothing about it is written to `sessions.json` (AGENTS.md
+SNAPBACK-OWNED STATE). The head is the **newest member that is not a
 [named fork](#named-forks-the-fork-name-prefix)**, tie-broken by `session_id`
 (`lineage::head_of`); when every member is a named fork, the newest member of all.
 For a lineage of background copies alone that is simply the newest member: the
@@ -1080,13 +1085,13 @@ lineages.
 The lineage is drawn in the display slot of its **newest member**
 (`lineage::fold`), head first, whichever member the head is. So a parent whose
 named forks are being worked on right now stays where that work sorts instead of
-sinking to the parent's own older slot. Accepted cost: a collapsed head can show
+sinking to the parent's own older slot. Accepted cost: a folded head can show
 an older timestamp than the rows below it. With no named fork the head IS the
 newest member and nothing moves.
 
-Expanding (`Ctrl-X z` on a folded head; the same keys on any row of an open
-lineage fold it back — `App::toggle_selected_lineage`, decided by the pure
-`lineage_toggle`) **gathers** the other members immediately beneath their head,
+An open lineage (the default, and what `Ctrl-X z` on a folded head gives; the same
+keys on any row of an open lineage fold it — `App::toggle_selected_lineage`,
+decided by the pure `lineage_toggle`) **gathers** the other members immediately beneath their head,
 NEWEST FIRST (`member_rank` order), rather than leaving them at their own
 timestamp slots. That is deliberate, and it
 is not what plain filtering does: time scatters a lineage — the bg head keeps
@@ -1245,7 +1250,8 @@ record was an `attachment` in **209**, a `user` in **60**, a `system` in **1**;
 **2** were a forest; **zero** had a dangling `parentUuid` (one pointing outside
 its file). Tree records by type: `assistant` 16,564, `user` 9,609, `attachment`
 3,992, `system` 1,855. **28** lineages had more than one member before
-branch-scoping; **19** survived it, folding **23** rows away by default.
+branch-scoping; **19** survived it, with **23** rows that a folded lineage would
+fold away.
 
 **The store is live and it drifts** — treat every number above as a snapshot and
 re-measure before relying on one. Observed during this work: four sessions
@@ -3032,6 +3038,7 @@ that differ.
 | Concept | Values | Meaning |
 | --- | --- | --- |
 | **Scope** | `CurrentFolder` (default) / `Project` / `All` | THREE concentric answers to "which sessions are mine right now", declared widest-last so the variant order is the cycle order. current-folder = sessions whose **canonical** `cwd` exactly equals the canonical launch dir; project = sessions whose `cwd` is EITHER a member of the launch project's live worktree set (`src/worktrees.rs`) OR under the same repo ROOT (see below — two arms, and the scope needs both); all = every session. `All` renders repo→branch group heads; `Project` renders branch groups under the ONE project label instead of per-folder repo labels (see below); `CurrentFolder` is the flat, head-less list, and it ALONE, because it is the only scope that cannot span more than one folder. Selected at launch by `--project`/`-p` or `--all`/`-a`, and flipped by `Ctrl-A` between the first two — `All` joins that key ONLY on a board launched with `-a`, which is the sole route to it (see below). |
+| **Lineage fold** | every lineage open (default) / the ones the user folded with `Ctrl-X z` (`App::folded_lineages`, a set of `LineageKey`s) | whether a lineage draws its head with `↳` rows beneath it or its head alone with a `(+N)`. In memory for the run, never in `sessions.json`; a reload keeps it by key. See [What the fold does](#what-the-fold-does). |
 | **Search mode** | `NameOnly` (default) / `NameAndContent` | which haystack the substring matcher scores; toggled by `Tab`. |
 | **Pane layout** | `PreviewOnly` (0:1) / `PreviewWide` (1:3) / `Even` (1:1, default) / `ListWide` (3:1) / `ListOnly` (1:0) | how the body divides between the list and the preview, read list:preview. Stepped one stop by `Shift-←` (toward the preview) / `Shift-→` (toward the list), saturating at both ends, with or without a query. Not persisted: every launch starts at `Even`. `ListOnly` is the only stop that hides the preview, and a compose opened there lands on `Even`; what a step does to the preview's scroll position is [PATTERNS.md §5](PATTERNS.md#5-selection-and-scroll-survive-reloads)'s. There is no mouse resize. |
 | **Show hidden** | off (default) / on | whether soft-hidden sessions appear (dimmed, marked `[hidden]`, live badge intact). Toggled by `Ctrl-X h`; a row is hidden/un-hidden by `Ctrl-X x` — a row that visibly stands for others (a folded `(+N)` head, or an expanded head with `↳` rows beneath it) flips the members it stands for on screen, any other row itself alone. While on, hidden members take part in the fold, so a hidden newest member heads its lineage and moves the [row role](#row-role-head-row-or--row) with it, and a wholly hidden lineage stands for others again, so its head un-hides the members on the board. The set persists — see [snapback-owned state](#snapback-owned-state-srchiddenrs). |
@@ -3078,12 +3085,13 @@ in the population. Consequences worth keeping straight:
   population it counts. `Scope::CurrentFolder` deliberately does NOT reconcile,
   and must not be "fixed" to — its denominator is wider than its rows on
   purpose, and the gap is the advertisement. A query moves the numerator ALONE.
-- **Fold state moves neither number.** Expanding a `(+N)` family re-emits its
-  members into `filtered`, so the numerator re-groups that list rather than
-  taking its length. This is load-bearing beyond the arithmetic: a fold-sensitive
-  number would drift on its own, because `restore_selection` → `reveal_hidden`
-  auto-expands on autorefresh whenever a background job appends to a transcript,
-  and the fork box's cursor jump expands the lineage its new fork lands in.
+- **Fold state moves neither number.** Opening a `(+N)` family re-emits its
+  members into `filtered` (an open lineage, the default, already has them there),
+  so the numerator re-groups that list rather than taking its length. This is
+  load-bearing beyond the arithmetic: a fold-sensitive number would drift on its
+  own, because `restore_selection` → `reveal_hidden` re-opens a lineage the user
+  folded on autorefresh whenever a background job appends to a transcript, and the
+  fork box's cursor jump opens the lineage its new fork lands in.
 - The population, **and its grouping**, are rebuilt **only** in
   `App::recompute_scope`. Deciding membership canonicalizes every `cwd`, the work
   that may not sit on a keystroke or a frame; the grouping is pure and could live
@@ -4008,11 +4016,13 @@ Those
 are the `KeyboardOwner` variants, the one list `update::dispatch` routes a key by.
 Moving the selection under an owner would change the row it shows or acts on: a
 second fork box opened on the origin before the first fork lands (the
-fork-again workflow) keeps both its target and its preview. A fork FOLDED under the
-origin — the usual case, since the origin heads its named forks — is revealed by
-expanding that lineage (`App::reveal_hidden`, the same path `restore_selection`
-takes) and selected; a fork the query or a hide filters out is not folded, so the
-reveal rolls back and the cursor stays on the origin, never on a neighbour. The
+fork-again workflow) keeps both its target and its preview. A fork lands beneath its
+origin — the origin heads its named forks — and, lineages being open unless the
+user folded one, is simply selected; one FOLDED away under the origin is revealed
+by opening that lineage (`App::reveal_hidden`, the same path `restore_selection`
+takes) and selected; a fork the query or a hide filters out is not folded away, so
+the reveal rolls back (the user's fold stays folded) and the cursor stays on the
+origin, never on a neighbour. The
 pair is forgotten then, jump or not: DROPPED under an owner, never held until it
 closes, so a cancelled box cannot fire a stale jump later, and of a run of forks
 only one that lands with nothing open is followed. A failed fork's `SendFinished`
