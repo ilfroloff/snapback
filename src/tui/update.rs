@@ -54,7 +54,7 @@
 //! | `Ctrl-K` | stop / interrupt the selected session's live agent, by whichever handle claude's record carries (see [`send::interrupt_gate`]). A stoppable job id → `claude stop`: an agent whose run is OVER (`done` / `stopped` / `failed`) stops at once, every other live agent confirms first. NO job id but a `pid` → confirm, then re-ask claude at `Enter` and send that pid a SIGTERM (never SIGKILL) only if claude still reports the same pid with no job id; a record that is gone, now carries a job id, or reports another pid refuses instead (see [`send::signal_plan`]). A session claude is not holding, or one it reports with neither a job id nor a pid — or with no job id and a pid no signal could take (`0`, past `i32::MAX`, or the board's own process id) — is refused |
 //! | `Tab` | toggle name-only vs. name+content search. Widening to content also opens the preview on the most recent match, exactly as typing does: it goes through the same query funnel, and the mode is the gate that key just opened |
 //! | `Ctrl-A` | flip the scope: current folder <-> project (the launch repo and all of its git worktrees). ONE key for both, because the second is a refinement of the same question the first answers, not a separate mode. Launched with `--all`/`-a` it becomes a three-stop cycle through all folders as well — the whole store is on this key only when the launch flag put it there |
-//! | `Ctrl-X` then `x`/`d`/`h`/`r`/`y`/`f`/`z`/`w`/`↓`/`?` | leader chord: hide (from a row that visibly stands for others — a folded `(+N)` head, or an expanded head with `↳` rows beneath it — that row and the members it stands for on screen, so the fold cannot re-head, while members off the board (filtered out by the query, out of scope, already hidden) stay as they are; any other row that session alone: a `↳` row, or a head whose other members are all off the board; un-hiding from such a head exposes every member it stands for, one hidden on its own included — see [`App::toggle_hidden_selected`]) / hard-delete (this row; on a multi-member lineage's HEAD row — the row not drawn `↳` — the confirm also offers its whole fork lineage, never on a `↳` row, and still on a head standing alone, since the confirm counts the lineage and discloses its hidden members; a member whose quick reply, headless fork or move snapback still has in flight is refused, see [`delete::can_delete_target`]) / toggle show-hidden / re-read every transcript from disk / copy session ID (the selected session's full id, to the clipboard; the id also shows on the status line) / fork the selected session: opens a fork compose box after the move and folder checks (refused, like `Enter`, while snapback's own `Ctrl-X w` move of that session is still in flight; a deleted folder is refused before you type; no live-agent check, claude skips it for a fork). `Enter` forks it headless without leaving the board (`claude -p -r <id> --fork-session --session-id <new> --name <name>`, like a quick reply — once the fork appears, folded under the session it came from, the cursor expands that lineage and jumps to it, if you have not moved and nothing owns the keyboard — see [`App::keyboard_owned`]), `Ctrl-O` forks it interactively (an empty box with no pick is the plain `claude -r <id> --fork-session` plus its `--name`, plus `--effort <level>` when the session's last turn recorded a known one — see the `Ctrl-L` row), `Ctrl-L` picks the model for that fork, `Ctrl-J` / `Alt+Enter` newline, `Esc` cancels. Both name the fork `fork: <first line of the message>` (`fork: <the session's label>` for an empty `Ctrl-O`; see `resume::fork_name`), which keeps the session heading its forks (`lineage::head_of`). The Attach/Fork/Cancel choice's Fork hands off exactly the argv of an empty `Ctrl-O` with no pick only while the session has no carried effort (otherwise that `Ctrl-O` adds `--effort <level>`), and never carries a model or an effort. In the box `/` and `@` open the pick list (the `/` or `@` row below), which claims `Enter` and `Esc` while it is open / fold (`z`) or expand the selected row's fork lineage (fold an open one, open a folded `(+N)` head, nothing otherwise — see [`App::toggle_selected_lineage`]) / move the selected session to another worktree of the launch project (the parent folder included, its own folder omitted): opens a picker, see the next row; refused, with no picker, while that session's own move, quick reply or headless fork is still in flight / `↓` opens a subagent's own transcript in the preview — the SUBAGENT VIEW (the `◆ delegated to …` click row below) — on the first RUNNING subagent in launch order (unfinished and not failed, and it or a subagent it launched wrote in the last 10 minutes), else the most recently written one, and, pressed again in the view, leaves it as `Esc` does; a typed query stays. It reads no file: the selected session's subagents are read in the background whenever the selection moves or one of them writes, and `↓` refuses on a sticky status line while that read has not landed, or when the session has none (see [`App::open_subagent_target`]) / `?` opens the key-map modal (the terminal-independent twin of `F1`) (any other key cancels) |
+//! | `Ctrl-X` then `x`/`d`/`h`/`r`/`y`/`f`/`z`/`w`/`↓`/`?` | leader chord: hide (from a row that visibly stands for others — a folded `(+N)` head, or an expanded head with `↳` rows beneath it — that row and the members it stands for on screen, so the fold cannot re-head, while members off the board (filtered out by the query, out of scope, already hidden) stay as they are; any other row that session alone: a `↳` row, or a head whose other members are all off the board; un-hiding from such a head exposes every member it stands for, one hidden on its own included — see [`App::toggle_hidden_selected`]) / hard-delete (this row; on a multi-member lineage's HEAD row — the row not drawn `↳` — the confirm also offers its whole fork lineage, never on a `↳` row, and still on a head standing alone, since the confirm counts the lineage and discloses its hidden members; a member whose quick reply, headless fork or move snapback still has in flight is refused, see [`delete::can_delete_target`]) / toggle show-hidden / re-read every transcript from disk / copy session ID (the selected session's full id, to the clipboard; the id also shows on the status line) / fork the selected session: opens a fork compose box after the move and folder checks (refused, like `Enter`, while snapback's own `Ctrl-X w` move of that session is still in flight; a deleted folder is refused before you type; no live-agent check, claude skips it for a fork). `Enter` forks it headless without leaving the board (`claude -p -r <id> --fork-session --session-id <new> --name <name>`, like a quick reply — once the fork appears, beneath the session it came from (opening that lineage first if you folded it), the cursor jumps to it, if you have not moved and nothing owns the keyboard — see [`App::keyboard_owned`]), `Ctrl-O` forks it interactively (an empty box with no pick is the plain `claude -r <id> --fork-session` plus its `--name`, plus `--effort <level>` when the session's last turn recorded a known one — see the `Ctrl-L` row), `Ctrl-L` picks the model for that fork, `Ctrl-J` / `Alt+Enter` newline, `Esc` cancels. Both name the fork `fork: <first line of the message>` (`fork: <the session's label>` for an empty `Ctrl-O`; see `resume::fork_name`), which keeps the session heading its forks (`lineage::head_of`). The Attach/Fork/Cancel choice's Fork hands off exactly the argv of an empty `Ctrl-O` with no pick only while the session has no carried effort (otherwise that `Ctrl-O` adds `--effort <level>`), and never carries a model or an effort. In the box `/` and `@` open the pick list (the `/` or `@` row below), which claims `Enter` and `Esc` while it is open / fold (`z`) or expand the selected row's fork lineage (lineages start open; fold an open one, open a folded `(+N)` head, nothing otherwise; the fold lasts for this run only, held in memory and never in `sessions.json` — see [`App::toggle_selected_lineage`]) / move the selected session to another worktree of the launch project (the parent folder included, its own folder omitted): opens a picker, see the next row; refused, with no picker, while that session's own move, quick reply or headless fork is still in flight / `↓` opens a subagent's own transcript in the preview — the SUBAGENT VIEW (the `◆ delegated to …` click row below) — on the first RUNNING subagent in launch order (unfinished and not failed, and it or a subagent it launched wrote in the last 10 minutes), else the most recently written one, and, pressed again in the view, leaves it as `Esc` does; a typed query stays. It reads no file: the selected session's subagents are read in the background whenever the selection moves or one of them writes, and `↓` refuses on a sticky status line while that read has not landed, or when the session has none (see [`App::open_subagent_target`]) / `?` opens the key-map modal (the terminal-independent twin of `F1`) (any other key cancels) |
 //! | `Enter` in the move picker | move the session to the chosen worktree; the board stays up. A worker thread re-reads the transcript, refuses a session claude lists as active — and, unlike every other gate, refuses too when claude cannot be asked (`claude agents --json` fails; see `crate::claude_move::liveness_refusal`) — then runs one headless `claude -p … -r <id>` in the session's current folder and sends it one `set_cwd` request (see `crate::claude_move`); the status line says `moved to <folder>`, or why not. While it runs the row wears `moving…` and refuses `Enter`, `Ctrl-X f`, `Ctrl-R`, `Ctrl-X d` and another `Ctrl-X w`. On a multi-member lineage's HEAD row `Enter` first opens a `Move this` / `Move lineage (N)` / `Cancel` confirm, highlighted on `Cancel`, disclosing hidden members as the delete confirm does ([`App::open_move_scope_confirm`]); `Move this` is the move above. `Move lineage (N)` is BEST EFFORT: a member snapback is still replying to, forking or moving is skipped, the rest move one at a time on ONE worker, each through the same steps, the run stops at the first `needs_trust` (the target's verdict, shared by every member), every member wears `moving…` until the last finishes, and ONE sticky tally says how many moved and why the rest did not (see `crate::claude_move::status_for_lineage_move`). On a `↳` row or a lone session `Enter` moves at once |
 //! | `Ctrl-L` (in a compose box) | pick the model — and optionally the effort — for THIS compose only: the `Ctrl-R` reply, the `Ctrl-X f` fork or the `Ctrl-N` draft it is pressed in (see [`compose::compose_key_to_action`]). The box's `model:` label names what it runs on: a reply's or fork's default is `session (<model>)`, or `session (<model> · <effort>)` when its last turn recorded a known effort, the model its session last answered with, which claude normally restores by itself (`default` when an `ANTHROPIC_MODEL` / `ANTHROPIC_DEFAULT_*_MODEL` override, or a transcript with no answering model, means it would not); a draft's is `default (<value>) (new sessions only)` from the user's `claude` settings. `--model` is sent ONLY for a pick other than that default — on the reply, the fork's `Enter` and `Ctrl-O` run, the draft's background launch and the draft's `Ctrl-O` run — and the default's own effort goes out alone as `--effort` on the first three, when the box shows one. The picker's first row returns to the default, `Enter` sets the highlighted row into the compose, `Esc` returns with the text and the previous pick intact. Every new compose starts at its default; nothing is remembered. `Enter` (resume), the Attach/Fork choice's Fork, Attach and the `Ctrl-X w` move never send a model or an effort |
 //! | `Left` / `Right` (in the model picker) | step the highlighted MODEL row's `--effort` down / up through unset → `low` → `medium` → `high` → `xhigh` → `max`, wrapping both ways; `Enter` then sets the model and the effort together into the compose. Inert on the picker's default row (no model, so no effort) and on every other list modal, so the agent picker keeps ignoring them; they never reach the board's search caret underneath |
@@ -15508,10 +15508,11 @@ mod tests {
     }
 
     /// `Ctrl-X z` toggles the selected row's fork lineage BOTH ways, pressed
-    /// through `handle_event`: a folded `(+N)` head opens, an open lineage folds —
-    /// from the head or from a child, which the fold retargets to its head — and the
-    /// `z` is consumed by the chord every time rather than typed into the query.
-    /// The query is live on purpose: a `(+N)` head found BY searching is the row a
+    /// through `handle_event`, from the board's default of an OPEN lineage: it
+    /// folds from the head, a folded `(+N)` head opens again, and an open lineage
+    /// folds from a child too, which the fold retargets to its head — and the `z`
+    /// is consumed by the chord every time rather than typed into the query. The
+    /// query is live on purpose: a `(+N)` head found BY searching is the row a
     /// user most wants to open, so the toggle must not depend on the query being
     /// empty.
     #[test]
@@ -15523,8 +15524,8 @@ mod tests {
         let mut app = App::new(vec![head, fork], Scope::All, PathBuf::from("/tmp/launch"));
         let mut store = store_at(Path::new("/tmp"));
         type_into_board(&mut app, "label");
-        assert_eq!(app.filtered.len(), 1, "premise: the lineage starts folded");
-        let head_id = app.selected.clone().expect("the folded head is selected");
+        assert_eq!(app.filtered.len(), 2, "premise: the lineage starts open");
+        let head_id = app.selected.clone().expect("the head is selected");
         let mut ctrl_x_z = |app: &mut App| {
             feed(app, ctrl(KeyCode::Char('x')), &mut store);
             feed(app, key(KeyCode::Char('z')), &mut store);
@@ -15533,13 +15534,12 @@ mod tests {
         };
 
         ctrl_x_z(&mut app);
-        assert_eq!(app.filtered.len(), 2, "a folded head opens");
+        assert_eq!(app.filtered.len(), 1, "an open lineage folds from its head");
         assert_eq!(app.selected.as_deref(), Some(head_id.as_str()));
 
         ctrl_x_z(&mut app);
-        assert_eq!(app.filtered.len(), 1, "an open lineage folds from its head");
+        assert_eq!(app.filtered.len(), 2, "a folded head opens");
 
-        ctrl_x_z(&mut app);
         press(&mut app, KeyCode::Down);
         assert_ne!(
             app.selected.as_deref(),
@@ -15583,12 +15583,9 @@ mod tests {
             PathBuf::from("/tmp/launch"),
         );
         let mut store = store_at(Path::new("/tmp"));
-        assert_eq!(app.filtered.len(), 1, "premise: the lineage starts folded");
+        assert_eq!(app.filtered.len(), 3, "premise: the lineage starts open");
         assert_eq!(app.selected.as_deref(), Some("sbxc-new"));
 
-        feed(&mut app, ctrl(KeyCode::Char('x')), &mut store);
-        feed(&mut app, key(KeyCode::Char('z')), &mut store);
-        assert_eq!(app.filtered.len(), 3, "premise: the lineage is open");
         feed(&mut app, key(KeyCode::Down), &mut store);
         assert_eq!(
             app.selected.as_deref(),
@@ -16041,6 +16038,8 @@ mod tests {
         app.set_state_dir(state);
         app.apply_sessions(sessions);
         seed_live(&mut app, &[]);
+        // Boards open every lineage; this fixture is the folded shape.
+        app.fold_every_lineage();
         assert_eq!(
             app.selected.as_deref(),
             Some("lmv-new"),
@@ -16709,6 +16708,8 @@ mod tests {
         app.set_state_dir(state);
         app.apply_sessions(sessions);
         seed_live(&mut app, &[]);
+        // Boards open every lineage; this fixture is the folded shape.
+        app.fold_every_lineage();
         assert_eq!(
             drawn_session_rows(&app),
             vec![("nf-parent", NAMED_FORK_IDS.len() - 1 - hidden.len(), false)],
@@ -17276,7 +17277,7 @@ mod tests {
 
     /// The rapid fork-again workflow (review PR1, then PR2, from the same session):
     /// `Ctrl-X f` + `Enter` on `A`, then `Ctrl-X f` on `A` again, and the first fork
-    /// lands — folded under `A` — while that second box is open. The cursor is not
+    /// lands — beneath `A` — while that second box is open. The cursor is not
     /// pulled to the fork under the box, the pair is spent, and the box's `Enter`
     /// forks `A` again and arms the jump for the SECOND fork alone.
     #[test]
@@ -18228,10 +18229,7 @@ mod tests {
         );
         seed_live_records(&mut app, &[]); // nothing is live
         assert_eq!(app.selected.as_deref(), Some("sbdch-head"));
-
-        feed(&mut app, ctrl(KeyCode::Char('x')), &mut store);
-        feed(&mut app, key(KeyCode::Char('z')), &mut store);
-        assert_eq!(app.filtered.len(), 3, "premise: the lineage is open");
+        assert_eq!(app.filtered.len(), 3, "premise: the lineage starts open");
         feed(&mut app, key(KeyCode::Down), &mut store);
         assert_eq!(
             app.selected.as_deref(),
@@ -18744,9 +18742,10 @@ words",
         let mut fork = resumable_session(&dir, "sbfz-fork");
         fork.root_uuid = Some("root-shared".to_string());
         let mut app = App::new(vec![head, fork], Scope::All, PathBuf::from("/tmp/launch"));
+        app.fold_every_lineage();
         let mut store = store_at(Path::new("/tmp"));
         let folded = app.filtered.clone();
-        assert_eq!(folded.len(), 1, "premise: the lineage starts folded");
+        assert_eq!(folded.len(), 1, "premise: the fixture folds the lineage");
 
         feed(&mut app, ctrl(KeyCode::Char('x')), &mut store);
         feed(&mut app, key(KeyCode::Char('z')), &mut store);

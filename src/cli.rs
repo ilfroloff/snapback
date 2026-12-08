@@ -93,8 +93,9 @@ KEYS:
                   · f fork the selected session: opens a fork box (after the
                   folder check; a deleted folder is refused before you type).
                   Enter forks it without leaving the board, like a quick reply,
-                  and the cursor opens the fold and jumps to the fork when it
-                  appears if you haven't moved and nothing else is open
+                  and the cursor jumps to the fork when it appears (opening
+                  its lineage if you folded it) if you haven't moved and
+                  nothing else is open
                   (another box, a picker or a prompt); Ctrl-O forks it
                   interactively (an empty box is a plain fork, plus --effort
                   when the session's last turn recorded one; the message
@@ -102,10 +103,12 @@ KEYS:
                   newline, Esc cancels, and / or @ opens the pick list
                   (below). Either way the fork is named 'fork: <first line of
                   the message>' ('fork: <session label>' for an empty box) and
-                  folds under the session it came from. The headless fork
+                  joins the lineage of the session it came from. The headless fork
                   can't answer permission prompts, like a reply
-                  · z fold / expand the selected row's fork lineage (a row
-                  marked (+N) stands for more)
+                  · z fold / expand the selected row's fork lineage (lineages
+                  start open, each fork on a ↳ row beneath its head; a row you
+                  folded is marked (+N) and stands for more; the fold lasts
+                  for this run only)
                   · w move the session to another worktree of this project (or
                   back to the main folder); the board stays up and the status
                   line says where it went. A session claude lists as active, or

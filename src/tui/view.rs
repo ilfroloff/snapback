@@ -8539,7 +8539,8 @@ mod tests {
             counted_session("sbcount-fork-a", COUNTER_LAUNCH, Some("root-1")),
             counted_session("sbcount-fork-b", COUNTER_LAUNCH, Some("root-1")),
         ];
-        let app = App::new(store, Scope::Project, PathBuf::from(COUNTER_LAUNCH));
+        let mut app = App::new(store, Scope::Project, PathBuf::from(COUNTER_LAUNCH));
+        app.fold_every_lineage();
 
         assert_eq!(
             app.filtered.len(),
@@ -25931,7 +25932,7 @@ going until a third line | alice |\n\
     /// The bg copy kept growing after the fork, so it is the NEWER member and
     /// therefore the lineage's head (D1).
     const BG_TS: i64 = 200;
-    /// The stalled foreground ancestor, older and folded away by default.
+    /// The stalled foreground ancestor, older than the `bg` copy that heads it.
     const ANCESTOR_TS: i64 = 100;
     const LONE_TS: i64 = 50;
 
@@ -25998,7 +25999,11 @@ going until a third line | alice |\n\
             lineage_session(BG_ID, "fork-root", LINEAGE_LABEL, BG_TS, BG_MSGS),
             lineage_session(LONE_ID, "other-root", LONE_LABEL, LONE_TS, LONE_MSGS),
         ];
-        App::new(sessions, Scope::All, PathBuf::from("/tmp/launch"))
+        // A board opens every lineage; the `(+N)` shape the tests below render is
+        // the folded one.
+        let mut app = App::new(sessions, Scope::All, PathBuf::from("/tmp/launch"));
+        app.fold_every_lineage();
+        app
     }
 
     /// Wide enough to draw a whole lineage row (gutter + timestamp + label +
@@ -26133,7 +26138,10 @@ going until a third line | alice |\n\
         sessions[2].background = true;
         sessions[2].has_agent_name = true;
         sessions[2].has_agent_setting = false;
-        App::new(sessions, Scope::All, PathBuf::from("/tmp/launch"))
+        // Folded, like `lineage_board`: the badge tests read it beside the `(+1)`.
+        let mut app = App::new(sessions, Scope::All, PathBuf::from("/tmp/launch"));
+        app.fold_every_lineage();
+        app
     }
 
     /// The badge, read off the DRAWN cells: it lands on the downgraded fork's row
@@ -27092,14 +27100,14 @@ going until a third line | alice |\n\
         );
     }
 
-    /// The default: three sessions, two rows, and the surviving head says so.
+    /// A folded lineage: three sessions, two rows, and the surviving head says so.
     #[test]
     fn render_list_marks_a_folded_head_with_a_dim_hidden_count() {
         let mut app = lineage_board();
         let (width, height) = LINEAGE_BOARD_SIZE;
         let buffer = drawn_list(&mut app, width, height);
 
-        // Folded is the default, so only the head draws the shared label.
+        // `lineage_board` folds its lineage, so only the head draws the shared label.
         let head = row_of(&buffer, width, height, LINEAGE_LABEL);
         let text = row_text(&buffer, head, width);
         assert!(
@@ -27329,7 +27337,6 @@ going until a third line | alice |\n\
         let width = 56;
 
         let mut app = needs_input_lineage_board();
-        app.expand_selected();
         // Rendering through a real TestBackend at all is the "no panic" half of
         // the claim — `drawn_list` unwraps the draw.
         let buffer = drawn_list(&mut app, width, height);
@@ -27363,9 +27370,10 @@ going until a third line | alice |\n\
              anything after it is a count fragment the List cut mid-number: {text:?}"
         );
 
-        // The folded default renders without panic at the same width too, its head
+        // A folded lineage renders without panic at the same width too, its head
         // now carrying BOTH the `needs input` badge and the `(+1)` hidden-count.
         let mut folded_app = needs_input_lineage_board();
+        folded_app.fold_every_lineage();
         let folded = drawn_list(&mut folded_app, width, height);
         let head = row_of(&folded, width, height, "(+1)");
         assert!(

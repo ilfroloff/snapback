@@ -258,7 +258,7 @@ it. Follow this split when adding behavior:
   label paired with the effort of the SAME record, so a later turn that recorded
   none clears an earlier one's); `store::lineage`'s `lineage_key` /
   `is_fork_name` / `fork_title` / `head_of` / `fold` (the whole fold is one pure fn of
-  `(sessions, filtered, expanded)`, so the `(+N)` board can be tested as a list
+  `(sessions, filtered, folded)`, so the `(+N)` board can be tested as a list
   transformation with no terminal and no store) and `resume::fork_name` (a fork's
   `--name`, whose every output `is_fork_name` must accept);
   `update::key_to_action` / `wheel_target` / `accept_paste` (line-ending

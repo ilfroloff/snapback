@@ -1518,8 +1518,8 @@ fn count_lineages(
 /// beneath a visible head — i.e. every member of a lineage that still shows more
 /// than one row, except that lineage's own head.
 ///
-/// Derived from what is VISIBLE rather than from `expanded`, and the two agree by
-/// construction: [`lineage::fold`] leaves a collapsed lineage exactly one visible
+/// Derived from what is VISIBLE rather than from `folded_lineages`, and the two agree
+/// by construction: [`lineage::fold`] leaves a folded lineage exactly one visible
 /// member, so a lineage with two or more visible members is an open one. Reading
 /// visibility keeps this honest even if the caller hands over a `filtered` built
 /// some other way — a row is a child iff its head is really on screen with it.
@@ -2861,9 +2861,12 @@ pub struct App {
     /// `hidden_ids` on demand, so a hide, an un-hide or a show-hidden flip stays
     /// truthful without re-resolving a single path.
     population: Vec<Vec<usize>>,
-    /// The fork lineages the user has EXPANDED. EMPTY IS THE DEFAULT, and it
-    /// means every lineage is folded: a background fork shows one row until the
-    /// user opens it.
+    /// The fork lineages the user has FOLDED this run. EMPTY IS THE DEFAULT, and
+    /// it means every lineage is open: a head with its `↳` members beneath it,
+    /// background hand-off copies included, until the user folds one (`Ctrl-X z`).
+    ///
+    /// In memory only: a fold lasts for the current run and `sessions.json` stays
+    /// the one persistent state (AGENTS.md "SNAPBACK-OWNED STATE").
     ///
     /// Keyed by the content-derived [`LineageKey`] and NEVER by a list index —
     /// the same discipline `selected` follows, and for the same reason. This set
@@ -2871,7 +2874,7 @@ pub struct App {
     /// reorder every index in it; an index-keyed set would silently start naming
     /// a DIFFERENT lineage on the next autorefresh. The key is derived from what
     /// is inside the files, so it survives any reload that keeps the lineage.
-    expanded: HashSet<LineageKey>,
+    folded_lineages: HashSet<LineageKey>,
     /// Head session index -> how many lineage members that head is currently
     /// standing in for, rebuilt from scratch by every
     /// [`recompute_filtered`](Self::recompute_filtered) (see [`lineage::fold`]).
@@ -2880,7 +2883,7 @@ pub struct App {
     /// Index-keyed is safe here precisely BECAUSE it is derived rather than
     /// persisted: it is discarded and rebuilt alongside the `filtered` indices it
     /// addresses, so no reload can ever leave it pointing at the wrong session.
-    /// Contrast `expanded` above, which must cross reloads and therefore may not
+    /// Contrast `folded_lineages` above, which must cross reloads and therefore may not
     /// be.
     hidden: HashMap<usize, usize>,
     /// The list [`lineage::fold`] folded in the last
@@ -3328,7 +3331,7 @@ impl App {
             catalogs_in_flight: HashSet::new(),
             scoped: Vec::new(),
             population: Vec::new(),
-            expanded: HashSet::new(),
+            folded_lineages: HashSet::new(),
             hidden: HashMap::new(),
             unfolded: Vec::new(),
             lost_agent_bindings,
@@ -3923,7 +3926,7 @@ impl App {
         let Some(key) = lineage::lineage_key(&self.sessions[index]) else {
             return;
         };
-        self.expanded.insert(key);
+        self.folded_lineages.remove(&key);
         self.reapply_preserving_selection();
     }
 
@@ -3949,7 +3952,20 @@ impl App {
         // visible means the row we are standing on is one the fold is guaranteed
         // to keep, and the user's place can never be lost as a side effect.
         self.set_selected(Some(self.sessions[head].session_id.clone()));
-        self.expanded.remove(&key);
+        self.folded_lineages.insert(key);
+        self.reapply_preserving_selection();
+    }
+
+    /// Fold EVERY lineage the store holds, as a user who pressed `Ctrl-X z` on each
+    /// would have. Tests only: the board's default is every lineage open, so a
+    /// fixture that needs the `(+N)` shape has to ask for it.
+    #[cfg(test)]
+    pub(crate) fn fold_every_lineage(&mut self) {
+        self.folded_lineages = self
+            .sessions
+            .iter()
+            .filter_map(lineage::lineage_key)
+            .collect();
         self.reapply_preserving_selection();
     }
 
@@ -5280,10 +5296,11 @@ impl App {
     /// moved on keeps their place) AND nothing owns the keyboard
     /// ([`keyboard_owned`](Self::keyboard_owned)): a box, prompt, picker or chord
     /// open on the origin is acting on the row the user is looking at, and moving
-    /// the selection under it would change what it shows or targets. A fork FOLDED
-    /// under its origin — the usual case, since the origin heads its named forks
-    /// (`lineage::head_of`) — is revealed by expanding its lineage
-    /// ([`reveal_hidden`](Self::reveal_hidden)) and selected. A fork that is
+    /// the selection under it would change what it shows or targets. A fork
+    /// already drawn beneath its origin — the usual case, since a lineage is open
+    /// unless the user folded it — is just selected; one folded away under the
+    /// origin, which heads its named forks (`lineage::head_of`), is revealed by
+    /// opening its lineage ([`reveal_hidden`](Self::reveal_hidden)) and selected. A fork that is
     /// filtered out (by the query, by hiding) leaves the cursor on the origin, never
     /// on a neighbour, and the lineage as it was. The pair is forgotten as soon as
     /// the fork is in the store, jump or no jump — DROPPED, never held for the owner
@@ -6024,8 +6041,8 @@ impl App {
 
     /// Recompute `filtered` from the cached scope set and the active query, sort
     /// it into scope-aware display order via
-    /// [`order_filtered`](Self::order_filtered), then FOLD each collapsed fork
-    /// lineage down to its head.
+    /// [`order_filtered`](Self::order_filtered), then FOLD each lineage the user
+    /// folded down to its head (every other lineage stays open).
     ///
     /// An empty query takes the whole scope set; a non-empty query pushes the
     /// scope membership set INTO the search pass
@@ -6067,7 +6084,7 @@ impl App {
         }
         self.order_filtered();
         let unfolded = std::mem::take(&mut self.filtered);
-        let folded = lineage::fold(&self.sessions, &unfolded, &self.expanded);
+        let folded = lineage::fold(&self.sessions, &unfolded, &self.folded_lineages);
         self.filtered = folded.visible;
         self.hidden = folded.hidden;
         self.unfolded = unfolded;
@@ -6160,8 +6177,8 @@ impl App {
             return;
         }
         // Absent from `filtered` is not the same as GONE. An autorefresh that
-        // introduces a newer fork of the selected session folds the user's row
-        // under a head that did not exist a moment ago — the session is still
+        // introduces a newer fork into a lineage the user FOLDED hides the user's
+        // row under a head that did not exist a moment ago — the session is still
         // right there on disk. Clamping to a neighbour would move the user's place
         // because a BACKGROUND job wrote a file, which is precisely the surprise
         // the fold is supposed to prevent. Open the lineage instead.
@@ -6177,19 +6194,19 @@ impl App {
         self.select_pos(pos);
     }
 
-    /// Reveal `id` when it is FOLDED away rather than filtered out, by expanding
+    /// Reveal `id` when it is FOLDED away rather than filtered out, by opening
     /// its lineage; reports its position in the recomputed `filtered`.
     ///
-    /// Returns `None` — leaving `expanded` EXACTLY as it found it — when the id is
-    /// missing for any other reason: deleted on disk, out of scope, or not a query
-    /// match. That rollback is what stops a vanishing row from quietly unfolding a
-    /// lineage the user never opened (a scope toggle would otherwise leave one
-    /// open behind their back); only an expansion that genuinely PUT THE ROW BACK
+    /// Returns `None` — leaving `folded_lineages` EXACTLY as it found it — when the
+    /// id is missing for any other reason: deleted on disk, out of scope, or not a
+    /// query match. That rollback is what stops a vanishing row from quietly
+    /// opening a lineage the user folded (a scope toggle would otherwise leave one
+    /// open behind their back); only an opening that genuinely PUT THE ROW BACK
     /// is allowed to stick.
     fn reveal_hidden(&mut self, id: &str) -> Option<usize> {
         let key = lineage::lineage_key(self.sessions.iter().find(|s| s.session_id == id)?)?;
-        if !self.expanded.insert(key.clone()) {
-            // Already open, so nothing was folding this row away: it is gone.
+        if !self.folded_lineages.remove(&key) {
+            // Not folded, so nothing was folding this row away: it is gone.
             return None;
         }
         self.recompute_filtered();
@@ -6198,7 +6215,7 @@ impl App {
             .iter()
             .position(|&i| self.sessions[i].session_id == id);
         if pos.is_none() {
-            self.expanded.remove(&key);
+            self.folded_lineages.insert(key);
             self.recompute_filtered();
         }
         pos
@@ -7649,13 +7666,22 @@ mod tests {
             session_fork("lone", "/tmp/w", "other-root", 50),
         ]);
 
-        // FOLDED IS THE DEFAULT: `expanded` starts empty, so the duplicate row
-        // the user reported is gone without them doing anything.
+        // OPEN IS THE DEFAULT: `folded_lineages` starts empty, so the lineage
+        // shows its `↳` member without the user doing anything.
         assert_eq!(
             visible_ids(&app),
-            vec!["bg", "lone"],
-            "the stalled ancestor folds under its newest fork by default"
+            vec!["bg", "ancestor", "lone"],
+            "the stalled ancestor sits beneath its newest fork by default"
         );
+        assert_eq!(
+            hidden_for(&app, "bg"),
+            None,
+            "an open head is standing in for nobody, so it shows no `(+N)`"
+        );
+
+        // Folding hides the ancestor behind its head — nothing is dropped.
+        app.collapse_selected();
+        assert_eq!(visible_ids(&app), vec!["bg", "lone"]);
         assert_eq!(
             hidden_for(&app, "bg"),
             Some(1),
@@ -7669,14 +7695,10 @@ mod tests {
              a (+N)"
         );
 
-        // Expanding brings the ancestor back — nothing was dropped, only hidden.
+        // Expanding brings the ancestor back.
         app.expand_selected();
         assert_eq!(visible_ids(&app), vec!["bg", "ancestor", "lone"]);
-        assert_eq!(
-            hidden_for(&app, "bg"),
-            None,
-            "an open head is standing in for nobody"
-        );
+        assert_eq!(hidden_for(&app, "bg"), None);
     }
 
     #[test]
@@ -7693,7 +7715,6 @@ mod tests {
             session_fork("interloper", "/tmp/w", "other-root", 200),
         ]);
         app.select_first();
-        app.expand_selected();
         assert_eq!(
             visible_ids(&app),
             vec!["bg", "ancestor", "interloper"],
@@ -7726,7 +7747,6 @@ mod tests {
             session_fork("bg", "/tmp/w", "fork-root", 200),
             session_fork("neighbour", "/tmp/w", "other-root", 50),
         ]);
-        app.expand_selected();
         // Stand on the CHILD — precisely the row the collapse is about to hide.
         app.move_selection(1);
         assert_eq!(app.selected.as_deref(), Some("ancestor"));
@@ -7748,9 +7768,9 @@ mod tests {
     }
 
     #[test]
-    fn expand_state_survives_apply_sessions_reorder() {
-        // STABLE-ID STATE, applied to the fold. Two lineages of two; the user
-        // opens only the FIRST.
+    fn fold_state_survives_apply_sessions_reorder() {
+        // STABLE-ID STATE, applied to the fold. Two lineages of two, open by
+        // default; the user folds only the SECOND.
         let a_head = session_fork("a-head", "/tmp/w", "root-a", 400);
         let a_child = session_fork("a-child", "/tmp/w", "root-a", 300);
         let b_head = session_fork("b-head", "/tmp/w", "root-b", 200);
@@ -7762,12 +7782,13 @@ mod tests {
             b_head.clone(),
             b_child.clone(),
         ]);
-        app.expand_selected();
+        app.set_selected(Some("b-head".to_string()));
+        app.collapse_selected();
         assert_eq!(visible_ids(&app), vec!["a-head", "a-child", "b-head"]);
 
         // Reload the SAME four sessions with lineage B first. Every index moves,
-        // and A's head index (0) now addresses B's head — so an `expanded` keyed
-        // by index would open the WRONG lineage and re-fold the user's.
+        // and A's head index (0) now addresses B's head — so a fold set keyed by
+        // index would fold the WRONG lineage and re-open the user's.
         app.apply_sessions(vec![b_head, b_child, a_head, a_child]);
 
         assert_eq!(
@@ -7779,19 +7800,25 @@ mod tests {
         assert_eq!(
             hidden_for(&app, "b-head"),
             Some(1),
-            "the lineage the user never opened is still folded"
+            "the lineage the user folded is still folded"
         );
-        assert_eq!(hidden_for(&app, "a-head"), None, "and theirs is still open");
+        assert_eq!(
+            hidden_for(&app, "a-head"),
+            None,
+            "and the one they left alone is still open"
+        );
     }
 
     #[test]
     fn a_reload_that_hides_the_selection_auto_expands_its_lineage() {
-        // Before the hand-off there is no lineage at all: one file, one row.
+        // A lineage the user FOLDED: `mine` heads it and shows `(+1)`.
         let mut app = app_all(vec![
             session_fork("mine", "/tmp/w", "fork-root", 100),
-            session_fork("neighbour", "/tmp/w", "other-root", 50),
+            session_fork("older", "/tmp/w", "fork-root", 50),
+            session_fork("neighbour", "/tmp/w", "other-root", 40),
         ]);
-        assert_eq!(app.selected.as_deref(), Some("mine"));
+        app.set_selected(Some("mine".to_string()));
+        app.collapse_selected();
         assert_eq!(visible_ids(&app), vec!["mine", "neighbour"]);
 
         // Now a background hand-off forks the transcript. The autorefresh brings
@@ -7799,7 +7826,8 @@ mod tests {
         // fold the user's own row away underneath their cursor.
         app.apply_sessions(vec![
             session_fork("mine", "/tmp/w", "fork-root", 100),
-            session_fork("neighbour", "/tmp/w", "other-root", 50),
+            session_fork("older", "/tmp/w", "fork-root", 50),
+            session_fork("neighbour", "/tmp/w", "other-root", 40),
             session_fork("forked-off", "/tmp/w", "fork-root", 200),
         ]);
 
@@ -7811,14 +7839,39 @@ mod tests {
         );
         assert_eq!(
             visible_ids(&app),
-            vec!["forked-off", "mine", "neighbour"],
-            "its lineage auto-expands, rather than the selection clamping to a \
+            vec!["forked-off", "mine", "older", "neighbour"],
+            "its lineage auto-opens, rather than the selection clamping to a \
              neighbour"
         );
     }
 
+    /// The default case of the test above: a lineage the user never folded takes
+    /// a new fork in as another `↳` row, and the cursor stays where it was.
     #[test]
-    fn scope_toggle_preserves_expand_state() {
+    fn a_fork_appearing_in_the_background_joins_an_open_lineage() {
+        let mut app = app_all(vec![
+            session_fork("mine", "/tmp/w", "fork-root", 100),
+            session_fork("neighbour", "/tmp/w", "other-root", 50),
+        ]);
+        assert_eq!(app.selected.as_deref(), Some("mine"));
+
+        app.apply_sessions(vec![
+            session_fork("mine", "/tmp/w", "fork-root", 100),
+            session_fork("neighbour", "/tmp/w", "other-root", 50),
+            session_fork("forked-off", "/tmp/w", "fork-root", 200),
+        ]);
+
+        assert_eq!(app.selected.as_deref(), Some("mine"));
+        assert_eq!(
+            visible_ids(&app),
+            vec!["forked-off", "mine", "neighbour"],
+            "the new copy heads an open lineage, with the user's row beneath it"
+        );
+        assert_eq!(hidden_for(&app, "forked-off"), None, "no `(+N)` fold");
+    }
+
+    #[test]
+    fn scope_toggle_preserves_fold_state() {
         let here = unique_temp_dir("fold-scope");
         let launch = resolve_dir(&here);
         let cwd = here.to_str().unwrap();
@@ -7835,13 +7888,12 @@ mod tests {
         // The board starts in the all scope, so it is a `-a` board: the flag
         // that put it there is also what keeps that scope on the key.
         app.all_scope_enabled = true;
-        // Open the in-folder lineage; leave the out-of-folder one alone.
-        app.expand_selected();
+        // Fold the out-of-folder lineage; leave the in-folder one open. Standing
+        // on a row the scope is about to drop makes the restore path run against a
+        // selection that is GONE rather than merely folded.
+        app.set_selected(Some("out-head".to_string()));
+        app.collapse_selected();
         assert_eq!(visible_ids(&app), vec!["bg", "ancestor", "out-head"]);
-
-        // Stand on a row the scope is about to drop, so the restore path runs
-        // against a selection that is GONE rather than merely folded.
-        app.move_selection(2);
         assert_eq!(app.selected.as_deref(), Some("out-head"));
 
         // Walk the WHOLE three-scope cycle back to where it started, so every
@@ -7852,7 +7904,7 @@ mod tests {
             visible_ids(&app),
             vec!["bg", "ancestor"],
             "scoping to the folder drops the outside rows, but says nothing \
-             about lineages and must not re-fold the one the user opened"
+             about lineages and must not touch the one the user left open"
         );
 
         app.toggle_scope();
@@ -7871,7 +7923,7 @@ mod tests {
             visible_ids(&app),
             vec!["bg", "ancestor", "out-head"],
             "back in the all scope the open lineage is still open AND the \
-             untouched one is still folded: a row leaving the scope must never \
+             folded one is still folded: a row leaving the scope must never \
              unfold its own lineage behind the user's back"
         );
 
@@ -8145,6 +8197,7 @@ mod tests {
             session_fork("sbrole-lone", "/tmp/p", "lone-root", 250),
             session_ts("sbrole-rootless", "repo", Some("main"), "/tmp/p", 50),
         ]);
+        app.fold_every_lineage();
         // How many child rows the board draws, asserting on the way that each
         // session row's indent agrees with the helper.
         let drawn_children = |app: &App| -> usize {
@@ -8193,6 +8246,7 @@ mod tests {
             session_fork("sbshow-mid", "/tmp/p", "show-root", 200),
             session_fork("sbshow-old", "/tmp/p", "show-root", 100),
         ]);
+        app.fold_every_lineage();
         app.hidden_ids.insert("sbshow-new".to_string());
         app.recompute_filtered();
         app.set_selected(Some("sbshow-mid".to_string()));
@@ -8239,6 +8293,7 @@ mod tests {
             session_fork("sbchild-mid", "/tmp/p", "child-root", 200),
             session_fork("sbchild-old", "/tmp/p", "child-root", 100),
         ]);
+        app.fold_every_lineage();
         app.set_selected(Some("sbchild-new".to_string()));
         app.toggle_selected_lineage();
         app.set_selected(Some("sbchild-mid".to_string()));
@@ -8357,6 +8412,7 @@ mod tests {
             session_fork("sbstand-lone", "/tmp/p", "lone-root", 250),
             session_ts("sbstand-rootless", "repo", Some("main"), "/tmp/p", 50),
         ]);
+        app.fold_every_lineage();
         // The oracle reads the RENDERED rows alone, never the helper's inputs.
         // Asserts every session row and returns how many stand for others.
         let standing_rows = |app: &App| -> usize {
@@ -8481,6 +8537,7 @@ mod tests {
             session_fork("sbquery-mid", "/tmp/p", "query-root", 200),
             session_fork("sbquery-old", "/tmp/p", "query-root", 100),
         ]);
+        app.fold_every_lineage();
         app.push_query_str("sbquery-old");
         app.set_selected(Some("sbquery-old".to_string()));
         assert_eq!(
@@ -8533,6 +8590,7 @@ mod tests {
             .join("fixtures")
             .join("compaction_store");
         let mut app = app_all(crate::store::SessionStore::load_from(&root));
+        app.fold_every_lineage();
         app.set_selected(Some("sess-compact-parent-1".to_string()));
 
         assert_eq!(
@@ -8623,6 +8681,7 @@ mod tests {
             session_fork("sbplus-mid", "/tmp/p", "plus-root", 200),
             session_fork("sbplus-old", "/tmp/p", "plus-root", 100),
         ]);
+        app.fold_every_lineage();
         app.toggle_show_hidden();
         app.set_selected(Some("sbplus-new".to_string()));
         assert_eq!(
@@ -8805,6 +8864,7 @@ mod tests {
             session_fork("sbon-lone", "/tmp/p", "lone-root", 250),
             session_ts("sbon-rootless", "repo", Some("main"), "/tmp/p", 50),
         ]);
+        app.fold_every_lineage();
 
         // (i) Folded.
         assert_eq!(hidden_for(&app, "sbon-new"), Some(3), "premise: `(+3)`");
@@ -8888,6 +8948,7 @@ mod tests {
             session_fork("sbres-old-a", "/tmp/p", "res-root", 200),
             session_fork("sbres-old-b", "/tmp/p", "res-root", 100),
         ]);
+        app.fold_every_lineage();
         app.push_query_str("sbres-old");
         app.set_selected(Some("sbres-old-a".to_string()));
         assert_eq!(
@@ -8953,6 +9014,7 @@ mod tests {
             Scope::CurrentFolder,
             resolve_dir(&here),
         );
+        app.fold_every_lineage();
         assert_eq!(
             drawn_rows(&app),
             vec![("sbscope-mid", 1, false)],
@@ -9006,6 +9068,7 @@ mod tests {
             session_fork("sbexp-keep-mid", "/tmp/p", "exp-root", 200),
             session_fork("sbexp-old", "/tmp/p", "exp-root", 100),
         ]);
+        app.fold_every_lineage();
         app.push_query_str("sbexp-keep");
         app.set_selected(Some("sbexp-keep-new".to_string()));
         app.toggle_selected_lineage();
@@ -9059,6 +9122,7 @@ mod tests {
             session_fork("sbun-old-a", "/tmp/p", "un-root", 200),
             session_fork("sbun-old-b", "/tmp/p", "un-root", 100),
         ]);
+        app.fold_every_lineage();
         app.toggle_show_hidden();
         app.push_query_str("sbun-old");
         app.set_selected(Some("sbun-old-a".to_string()));
@@ -12800,37 +12864,45 @@ mod tests {
 
     /// The user-visible fix. With an empty query and nothing hidden, a project-
     /// scoped board draws exactly the population it counts, so the two sides of
-    /// the `/` MATCH — even though a folded fork lineage means three files sit
-    /// behind those two rows. `115 / 146` was this assertion failing.
+    /// the `/` MATCH — whether the fork lineage is open (the default: three rows
+    /// for the three files) or folded to its head (two rows). `115 / 146` was this
+    /// assertion failing.
     #[test]
     fn the_project_scope_counter_reconciles_to_the_rows_on_screen() {
         for scope in [Scope::Project, Scope::All] {
-            let app = App::new(
+            let mut app = App::new(
                 lineage_population_store(),
                 scope,
                 PathBuf::from("/tmp/sbpop-proj"),
             );
-            let counts = app.session_counts();
+            assert_eq!(
+                app.filtered.len(),
+                3,
+                "premise ({scope:?}): the fork pair is open, so three files draw three rows"
+            );
+            let open = app.session_counts();
+            assert_eq!(
+                open.visible, open.total,
+                "an unqueried, unhidden board counts what it draws ({scope:?}): {open:?}"
+            );
+            assert_eq!(
+                open.total, 2,
+                "and both numbers are CONVERSATIONS, not the three files ({scope:?})"
+            );
 
+            app.fold_every_lineage();
             assert_eq!(
                 app.filtered.len(),
                 2,
-                "premise ({scope:?}): the fork pair folds to one head beside the lone row"
+                "premise ({scope:?}): folded, the fork pair is one head beside the lone row"
             );
-            assert_eq!(
-                counts.visible, counts.total,
-                "an unqueried, unhidden board counts what it draws ({scope:?}): {counts:?}"
-            );
-            assert_eq!(
-                counts.total, 2,
-                "and both numbers are CONVERSATIONS, not the three files ({scope:?})"
-            );
+            assert_eq!(app.session_counts(), open, "folding moves neither number");
         }
     }
 
     /// Load-bearing: neither number may move when a lineage opens or closes. It
     /// is what stops the counter printing `112 / 111`, and it is not only a user
-    /// action — `restore_selection` -> `reveal_hidden` auto-expands on
+    /// action — `restore_selection` -> `reveal_hidden` re-opens a folded lineage on
     /// autorefresh, so a fold-sensitive number would drift on its own the moment
     /// a background job wrote a file.
     #[test]
@@ -12840,25 +12912,26 @@ mod tests {
             Scope::Project,
             PathBuf::from("/tmp/sbpop-proj"),
         );
-        let folded = app.session_counts();
-        assert_eq!(folded.visible, 2, "premise: the lineage starts folded");
+        let open = app.session_counts();
+        assert_eq!(open.visible, 2, "premise: two conversations");
+        assert_eq!(app.filtered.len(), 3, "premise: the lineage starts open");
 
         app.set_selected(Some("sbpop-fork-a".to_string()));
-        app.expand_selected();
+        app.collapse_selected();
         assert_eq!(
             app.filtered.len(),
-            3,
-            "premise: expanding really did put the third row on the board"
+            2,
+            "premise: collapsing really did take the third row off the board"
         );
         assert_eq!(
             app.session_counts(),
-            folded,
-            "an expanded lineage is still ONE conversation on both sides"
+            open,
+            "a folded lineage is still ONE conversation on both sides"
         );
 
-        app.collapse_selected();
-        assert_eq!(app.filtered.len(), 2, "premise: it folded back");
-        assert_eq!(app.session_counts(), folded, "and the counter never moved");
+        app.expand_selected();
+        assert_eq!(app.filtered.len(), 3, "premise: it opened back");
+        assert_eq!(app.session_counts(), open, "and the counter never moved");
     }
 
     /// A query narrows the BOARD, not the project: only the numerator moves.
@@ -14935,6 +15008,7 @@ mod tests {
             session_fork("sbdelc-mid", "/tmp/p", "delc-root", 200),
             session_fork("sbdelc-old", "/tmp/p", "delc-root", 100),
         ]);
+        app.fold_every_lineage();
         app.hidden_ids.insert("sbdelc-old".to_string());
         app.toggle_show_hidden();
         app.set_selected(Some("sbdelc-new".to_string()));
@@ -15002,6 +15076,7 @@ mod tests {
             session_fork("sbdelh-mid", "/tmp/p", "delh-root", 200),
             session_fork("sbdelh-old", "/tmp/p", "delh-root", 100),
         ]);
+        app.fold_every_lineage();
         app.hidden_ids.insert("sbdelh-new".to_string());
         app.recompute_filtered();
         app.set_selected(Some("sbdelh-mid".to_string()));
@@ -16463,11 +16538,13 @@ mod tests {
         origin
     }
 
-    /// The fork lands folded under the origin it was made from: the jump expands
-    /// that lineage and selects the fork, and the lineage sits where the fork sorts.
+    /// The fork lands under the origin it was made from, in a lineage the user
+    /// had FOLDED: the jump opens that lineage and selects the fork, and the
+    /// lineage sits where the fork sorts.
     #[test]
     fn the_jump_expands_a_folded_fork_and_selects_it() {
         let mut app = app_all(vec![origin_a("shared")]);
+        app.fold_every_lineage();
         app.set_selected(Some("A".to_string()));
         app.set_fork_jump("A".to_string(), "F".to_string());
 
@@ -16482,9 +16559,34 @@ mod tests {
         assert!(app.fork_jump.is_none());
     }
 
+    /// The default: the lineage is open, so the fork is already drawn beneath its
+    /// origin when it lands, and the jump selects it with no fold to undo.
+    #[test]
+    fn the_jump_selects_a_fork_already_open_under_its_origin() {
+        let mut app = app_all(vec![origin_a("shared")]);
+        app.set_selected(Some("A".to_string()));
+        app.set_fork_jump("A".to_string(), "F".to_string());
+
+        app.apply_sessions(vec![
+            origin_a("shared"),
+            session_fork("B", "/tmp/b", "root-b", 200),
+            named_fork_of_a("shared"),
+        ]);
+
+        assert_eq!(app.selected.as_deref(), Some("F"));
+        assert_eq!(visible_ids(&app), vec!["A", "F", "B"]);
+        assert!(
+            app.folded_lineages.is_empty(),
+            "nothing was folded or opened"
+        );
+        assert!(app.fork_jump.is_none());
+    }
+
     /// A fork the QUERY filters out is not folded, so nothing can reveal it: the
     /// cursor stays on the origin — not on `B`, the row heading the list — and the
-    /// origin's lineage is not left open behind the user's back.
+    /// origin's lineage, which the user folded, is not left open behind their
+    /// back. (`reveal_hidden` opens it to look for the fork and must put the fold
+    /// back when the fork is still missing.)
     #[test]
     fn a_fork_filtered_out_by_the_query_leaves_the_cursor_and_the_fold_alone() {
         let neighbour = || {
@@ -16493,6 +16595,9 @@ mod tests {
             b
         };
         let mut app = app_all(vec![origin_a("alpha origin"), neighbour()]);
+        app.fold_every_lineage();
+        let folded_before = app.folded_lineages.clone();
+        assert!(!folded_before.is_empty(), "premise: the lineage is folded");
         app.push_query_str("alpha");
         app.set_selected(Some("A".to_string()));
         app.set_fork_jump("A".to_string(), "F".to_string());
@@ -16505,7 +16610,10 @@ mod tests {
 
         assert_eq!(app.selected.as_deref(), Some("A"));
         assert_eq!(visible_ids(&app), vec!["B", "A"]);
-        assert!(app.expanded.is_empty(), "no lineage was opened");
+        assert_eq!(
+            app.folded_lineages, folded_before,
+            "the user's fold stands: no lineage was opened behind their back"
+        );
         assert!(app.fork_jump.is_none());
     }
 

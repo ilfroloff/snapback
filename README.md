@@ -17,7 +17,7 @@ For developers who run Claude Code in many repos and worktrees at once.
 - **Subagents live** — a session's subagents show in the preview and update as they run.
 - **Act without leaving** — `Ctrl-R` reply, `Ctrl-X f` fork, `Ctrl-X w` move to another worktree, `Ctrl-K` stop, `Ctrl-N` start a background agent (optionally one of your agents, model per message), `Enter` resume or attach and return to the board.
 - **Find a session by what was said** — `Tab` searches transcripts and the preview jumps to the hit.
-- **Background hand-off copies folded** into one `(+N)` row.
+- **Background hand-off copies grouped** under one head, foldable into a single `(+N)` row.
 
 ## Why snapback over Claude Code alone
 
