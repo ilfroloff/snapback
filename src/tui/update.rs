@@ -5390,12 +5390,14 @@ mod tests {
         );
 
         type_into_draft(&mut app, "@sitemaps/");
+        // All three start their name with `sitemaps` (one tier), so the shorter
+        // path, whose marks cover more of it, lists first.
         assert_eq!(
             list_rows(&app),
             rows(&[
                 ("src/modules/sitemaps/", None),
-                ("src/modules/sitemaps/sitemaps-storage.service.ts", None),
                 ("src/modules/sitemaps/sitemaps.controller.ts", None),
+                ("src/modules/sitemaps/sitemaps-storage.service.ts", None),
             ])
         );
         press(&mut app, KeyCode::Enter);

@@ -434,7 +434,8 @@ nothing per entry it rejects (the measurement is `complete::select_paths`' doc).
 Its tier comes from one rule for every row: a name-start hit is a mark on the
 name's first char, from whichever part — which a part of a name hit, holding no
 `/`, can only cover by starting there. `complete::rank` is the ONE function that
-decides it, for a command, an agent and an `@` path alike, over a plain-data
+decides it, and takes the row's coverage (the order within a tier) in the same
+pass, for a command, an agent and an `@` path alike, over a plain-data
 `Subject` (name, the text the marks land on, description, whether word starts
 apply), so a new list kind adds a caller, never a second ranking.
 

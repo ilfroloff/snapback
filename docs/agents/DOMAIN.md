@@ -3404,7 +3404,8 @@ narrow it by the [rule below](#how-the-letters-narrow-the-list):
   the direct children, so a bare `@` stays a folder-by-folder walk. Dot-names (any
   path component starting with `.`) show only when the leaf starts with
   `.` — a visibility gate applied before any match, so `@env` never lists
-  `.env` — folders come first within a tier, and a folder pick reopens the list
+  `.env` — within a tier the rows the query covers most come first (folders before
+  files only among equals), and a folder pick reopens the list
   one level down. For a TOP-LEVEL `@` token only (no folder part), the folder's
   agents are merged into that list by tier (below), labelled `<name> (agent)` —
   claude's own typeahead label — and inserted as
@@ -3637,7 +3638,8 @@ and `@sitemaps/` with no such folder at the root lists every path holding
 (`@src/site-stor`, `@src/`'s direct children). The fallback otherwise works like a
 top-level `@` over that walk:
 
-- Same tiers, folders-first ties and marks, the marks landing on the full path.
+- Same tiers, coverage order, folders-first ties and marks, the marks landing on
+  the full path.
   The dot-name gate reads the WHOLE query's first character, and a leading `.`
   stays on its first part, so `@.gith/ci` reaches `.github/workflows/ci.yml` and
   never `notgithub/ci.md`.
@@ -3697,16 +3699,36 @@ whose first chunk begins the name, then a name that holds every part elsewhere,
 then a word-start hit on a later word of the name, then (`@` paths only) a path
 that needs a FOLDER component for some part, then a description-only hit.
 `complete::rank` asks these in the order name substring, name word starts, path,
-description and stops at the first yes, so a file whose own name is a word-start
+description and stops at the first yes (the same pass takes the row's coverage,
+below), so a file whose own name is a word-start
 hit lands in its word-start tier even when a folder above it holds the query too
 (`calistoga/CategoryListings.tsx` for `@calis`), and only a name that is no hit of
 its own is left to the path. A word-start hit thus lists right below the substring hits
 of the tier it lands in, above a description-only hit, and within its tier by fewer chunks, then fewer skipped
 words: for `@calis`, `CategoryListings.tsx` (`Ca` + `Lis`) lists above `CategoryFooListings.tsx`,
 which skips a word, and both above `ClickAwayListener/` (`C` + `A` + `Lis`). An
-`@` path entry's name is its last component. Within a tier the list keeps the order it has with no
-query — the source's order for commands and agents (claude's catalog, or a
-reply's or fork's transcript); folders before files, then by name, for `@` entries.
+`@` path entry's name is its last component.
+
+Within a tier (one `Placement` value, so a word-start tier's chunk and skipped-word
+ranks still decide first) rows order by COVERAGE, higher first: the number of
+marks the row draws (`label_marks`) over the char length of the text those marks
+land on (`Subject::marked`: the WHOLE path for an `@` entry, the name for a
+command or an agent). `@user.service` therefore lists
+`src/modules/users/users.service.ts` (15 of 34) above
+`src/modules/audit/user-session.service.ts` (11 of 41), though the second sorts
+first by path, and `@l` lists `build.rs` (1 of 8) before `Cargo.lock` (1 of 10).
+`complete::rank` takes it once per row, beside the marks, as the pair
+(`complete::Coverage`, two `u32`s, the length at least 1): the two sorts
+(`complete::tier_order`, ONE rule for `select_listed` and `tiered_paths`) compare two
+pairs by cross-multiplying them in `u64` (`a.marks * b.len` against
+`b.marks * a.len`), which cannot overflow by type and makes no float and no
+per-comparison length count. The sort is stable, so rows equal on tier AND
+coverage stay in the order they arrive in: the source's order for commands and
+agents (claude's catalog, or a reply's or fork's transcript), folders before
+files then by name for `@` entries (the order `list_tree` returns). A description-only hit draws no mark, so
+its coverage is zero for every row and that tier keeps the catalog's order, as
+does the whole list for an empty query. The cost is the sort over the
+admitted rows, measured in `complete::select_paths`' doc.
 A TOP-LEVEL `@` merges its agents into its entries by that tier
 (`complete::at_candidates`, a linear merge of the two ordered lists, never a
 second sort): an agent lists before an entry of the SAME `Placement`, and an entry
@@ -3714,8 +3736,9 @@ in a better one (a tighter word-start hit included) still lists above an agent.
 `@l` therefore lists the agent `lead` ahead of every file that only holds an `l`,
 and `@s` lists `statusline-setup`, then `src/` (both start with an `s`, and the agent wins the tie). An empty query
 admits every candidate into that one tier, so a bare `@` lists every agent, then
-the folders, then the files. A tie among agents keeps the catalog's order (byte
-order, so `Explore` and `Plan` before `adr-writer`). `@src/…` and the root
+the folders, then the files. Agents equal on tier AND coverage keep the catalog's
+order (byte order, so in a bare `@`, where every coverage is zero, `Explore` and
+`Plan` come before `adr-writer`). `@src/…` and the root
 fallback list no agent. claude 2.1.284 orders its own
 `/` menu the same way — name start, then the rest of the name, then the
 description (read from the binary, 2026-10-02) — but it matches fuzzily, and

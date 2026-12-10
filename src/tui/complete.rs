@@ -16,8 +16,9 @@
 //! ([`SearchIndex::word_start_hit`], never the `@` root fallback's: `@calis`
 //! finds `CategoryListings.tsx`, `/gws` finds `git-worktree-setup`). ONE function
 //! ([`rank`]) asks every question of every row. What matches is ordered by
-//! [`Placement`] — the pick list's own order, never the board's — and carries the marks the board's
-//! row-label rule draws, or a word-start hit's chunks
+//! [`Placement`], then by [`Coverage`] (the share of the row's text the marks
+//! cover, higher first) — the pick list's own order, never the board's — and
+//! carries the marks the board's row-label rule draws, or a word-start hit's chunks
 //! ([`Candidate::label_marks`]). `memchr` and `nucleo` stay in `search.rs`, and so
 //! does the word-start rule (AGENTS.md MATCHER ISOLATION). A pure core plus one
 //! thin impure `read_dir` walker ([`list_tree`]); the caller decides WHEN to read
@@ -217,8 +218,8 @@ pub fn completion_context(lines: &[String], cursor: (usize, usize)) -> Option<Co
 /// same way: a name that starts with the query, then a name that holds it
 /// elsewhere, then a description-only hit (read from the binary, 2026-10-02).
 /// A WORD-START hit ranks in the tier it lands in, BELOW that tier's substring
-/// hits, and among its own kind by its [`WordStartRank`]. See DOMAIN.md "Compose
-/// pick list".
+/// hits, and among its own kind by its [`WordStartRank`]. Rows of one tier order
+/// by [`Coverage`] ([`tier_order`]). See DOMAIN.md "Compose pick list".
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Placement {
     NameStart,
@@ -328,9 +329,57 @@ struct Subject<'a> {
     word_starts: bool,
 }
 
+/// How much of a row's marked text the query's marks cover: `marks` marked chars
+/// out of `len` chars. The pick list's order WITHIN a [`Placement`] tier: the
+/// more of the text the query accounts for, the closer the row is to what was
+/// typed, so `@user.service` lists `users/users.service.ts` above a longer path
+/// that holds the same parts.
+///
+/// Kept as the pair, never the quotient: [`Coverage::better_first`] compares two
+/// of them by cross-multiplication, so no float is made or compared per pair and
+/// the length is counted once per row, in [`rank`], rather than twice per
+/// comparison. Both are `u32` and the product is taken in `u64`, so it cannot
+/// overflow by TYPE: the largest product is `u32::MAX` squared, below `u64::MAX`.
+/// A real length never nears the clamp (an `@` path is bounded by the OS's path
+/// limit, a few thousand chars); a text past it is clamped, which can only
+/// reorder rows of that absurd size among themselves.
+#[derive(Debug, Clone, Copy)]
+struct Coverage {
+    marks: u32,
+    /// At least 1, so a zero-length text compares like every other zero-marks row
+    /// instead of equal to ALL of them, which would make the order intransitive
+    /// (and `sort_by` may panic on one).
+    len: u32,
+}
+
+impl Coverage {
+    /// No marks on the label: a description-only hit. Equal to every other zero.
+    const NONE: Coverage = Coverage { marks: 0, len: 1 };
+
+    fn new(marks: usize, len: usize) -> Self {
+        let clamp = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        Coverage {
+            marks: clamp(marks),
+            len: clamp(len).max(1),
+        }
+    }
+
+    /// The order that puts the higher coverage first: `a.marks / a.len` against
+    /// `b.marks / b.len`, descending. Equal ratios are `Equal`, so the stable sort
+    /// that applies it keeps the order it was handed.
+    fn better_first(a: Coverage, b: Coverage) -> std::cmp::Ordering {
+        let a_share = u64::from(a.marks) * u64::from(b.len);
+        let b_share = u64::from(b.marks) * u64::from(a.len);
+        b_share.cmp(&a_share)
+    }
+}
+
 /// Where a [`Subject`] landed, with the marks its row draws.
 struct Ranked {
     placement: Placement,
+    /// What share of [`Subject::marked`] the marks cover, computed here once per
+    /// row: the order within a [`Placement`] tier ([`Coverage`]).
+    coverage: Coverage,
     /// CHAR positions of [`Subject::marked`], ascending; empty for a description-only
     /// hit.
     label_marks: Vec<usize>,
@@ -351,6 +400,9 @@ struct Ranked {
 /// 3. only when `marked` is wider than the name (a path): `marked` holds every
 ///    part, the folder components included, so [`Placement::InPath`];
 /// 4. the DESCRIPTION holds every part: [`Placement::InDescription`].
+///
+/// The row's [`Coverage`] is taken here too, from the marks it is about to draw and
+/// the char length of `marked`, so the sorts that follow only compare integers.
 ///
 /// A word-start hit asked after the name's own substring question is what puts it
 /// below the substring hits of its tier; asked BEFORE the path's, a file whose own
@@ -381,9 +433,17 @@ fn rank(matcher: &SearchIndex, subject: &Subject, scratch: &mut MarkScratch) -> 
             marked[..name_at].chars().count()
         }
     };
-    let hit = |placement, label_marks| {
+    // Counted once per ADMITTED row (a rejected one never gets here), so the sort
+    // compares two integers per pair and never walks a path.
+    let hit = |placement, label_marks: Vec<usize>| {
+        let len = if marked.is_ascii() {
+            marked.len()
+        } else {
+            marked.chars().count()
+        };
         Some(Ranked {
             placement,
+            coverage: Coverage::new(label_marks.len(), len),
             label_marks,
             description_marks: Vec::new(),
         })
@@ -429,14 +489,17 @@ fn rank(matcher: &SearchIndex, subject: &Subject, scratch: &mut MarkScratch) -> 
     let description = description.filter(|d| matcher.admits_with(d, scratch))?;
     Some(Ranked {
         placement: Placement::InDescription,
+        coverage: Coverage::NONE,
         label_marks: Vec::new(),
         description_marks: matcher.match_indices_with(description, scratch),
     })
 }
 
 /// The listing entries `matcher` admits, each with where it landed ([`rank`], its
-/// name word-start matched), ordered by [`Placement`]. The sort is stable, which is
-/// what keeps the caller's order within a tier.
+/// name word-start matched), ordered by [`tier_order`]: [`Placement`], then
+/// [`Coverage`]. The sort is stable, which is what keeps the caller's order among
+/// rows equal on both (a description-only hit marks nothing, so a tier of them
+/// keeps the catalog's order).
 fn select_listed<'a>(
     matcher: &SearchIndex,
     entries: impl IntoIterator<Item = &'a ListingEntry>,
@@ -454,8 +517,17 @@ fn select_listed<'a>(
             rank(matcher, &subject, &mut scratch).map(|ranked| (ranked, e))
         })
         .collect();
-    picked.sort_by_key(|(ranked, _)| ranked.placement);
     picked
+        .sort_by(|(a, _), (b, _)| tier_order((a.placement, a.coverage), (b.placement, b.coverage)));
+    picked
+}
+
+/// The order of two rows' `(placement, coverage)` keys: [`Placement`] first, then
+/// [`Coverage`], higher first. Equal on both is `Equal`, so a stable sort leaves
+/// such rows in the order they arrived. The ONE rule both lists sort by
+/// ([`select_listed`], [`tiered_paths`]).
+fn tier_order(a: (Placement, Coverage), b: (Placement, Coverage)) -> std::cmp::Ordering {
+    a.0.cmp(&b.0).then_with(|| Coverage::better_first(a.1, b.1))
 }
 
 /// The row of a listing entry that [`rank`] placed: its name between `prefix` and
@@ -488,7 +560,8 @@ fn listed_candidate(
 /// uppercase letter matches exactly). Ordered by [`rank`]'s [`Placement`]: a name
 /// that starts with a part, then a word-start hit at the name's start, then a name
 /// that holds them elsewhere, then a word-start hit on a later word, then a
-/// description hit, each tier in the given order. A word-start hit's marks are its
+/// description hit; within a tier the row whose marks cover the larger share of
+/// its name first ([`Coverage`]), ties in the given order. A word-start hit's marks are its
 /// chunks, past the `/`. `label` is `/name`; `insert` is the bare name (the space is
 /// [`replacement`]'s); `description` is the entry's.
 pub fn filter_commands(entries: &[ListingEntry], query: &str) -> Vec<Candidate> {
@@ -657,8 +730,9 @@ pub fn split_path_query(query: &str) -> (&str, &str) {
 /// itself starts with `.`, a visibility gate applied before matching. Both gates
 /// read the raw `leaf`, never its parts. Ordered by [`rank`]'s [`Placement`]
 /// (own name starts with a part, then holds them, then folder components do, a
-/// word-start hit below the substring hits of its tier), then folders before
-/// files, then by path. Paths are inserted VERBATIM; folders carry a trailing
+/// word-start hit below the substring hits of its tier), then by [`Coverage`] of
+/// the whole path, higher first, then folders before files, then by path. Paths
+/// are inserted VERBATIM; folders carry a trailing
 /// `/`, which is never marked.
 pub fn select_entries(entries: &[DirEntryInfo], leaf: &str) -> Vec<Candidate> {
     select_paths(entries, leaf, PathStep::Folder)
@@ -670,8 +744,8 @@ pub fn select_entries(entries: &[DirEntryInfo], leaf: &str) -> Vec<Candidate> {
 ///
 /// It runs on every keystroke over a walk of up to [`COMPLETION_MAX_TREE_ENTRIES`],
 /// so the pass allocates nothing per entry it rejects: ONE [`MarkScratch`] serves
-/// every question asked of every entry, an admitted row's marks are computed once,
-/// and the walk arrives sorted. Measured 2026-10-19 (release build, Apple M4 Max,
+/// every question asked of every entry, an admitted row's marks and its
+/// [`Coverage`] are computed once, and the walk arrives sorted. Measured 2026-10-19 (release build, Apple M4 Max,
 /// median / p95 of 101 runs over a synthetic 25,000-entry monorepo walk): a
 /// one-char `@c` or `@s`, which admits nearly every entry, took 16.5 / 17.7 ms and
 /// 18.0 / 18.8 ms — past one 60 Hz frame — while every question allocated its own
@@ -682,6 +756,18 @@ pub fn select_entries(entries: &[DirEntryInfo], leaf: &str) -> Vec<Candidate> {
 /// function ([`rank`]) took over every row (same machine and method, a different
 /// 24,520-entry synthetic walk, so only the pair compares): `@c` 3.8 / 3.9 ms and
 /// `@s` 4.9 / 5.0 ms before, 3.9 / 4.1 ms and 5.0 / 5.3 ms after.
+///
+/// Re-measured 2026-12-10 after [`Coverage`] joined the sort key (same machine and
+/// method, a third 25,000-entry synthetic walk of 20 file names under 42 module
+/// folders per service, so only the pair compares; three alternating runs of each
+/// build, the range of their medians / p95s): `@c` 3.11-3.14 / 3.22-3.40 ms and
+/// `@s` 3.96-3.98 / 4.07-4.20 ms before, 3.38-3.40 / 3.56-4.57 ms and
+/// 4.23-4.24 / 4.42-4.43 ms after. The `+0.3 ms` is the sort: it now orders on
+/// integer keys instead of confirming a presorted walk. Counting the characters
+/// inside the comparator instead of once per row in [`rank`] measured 12.63 ms
+/// against 8.16 ms for `@s` over a 27,280-entry walk (the design-time figures, a
+/// different walk, so only the pair compares), and a 128-bit product cost about
+/// 0.15 ms more than the `u64` one [`Coverage`] uses.
 fn select_paths(entries: &[DirEntryInfo], query: &str, step: PathStep) -> Vec<Candidate> {
     tiered_paths(entries, query, step)
         .into_iter()
@@ -699,7 +785,7 @@ fn tiered_paths(
     let matcher = matcher(query, step.separators());
     let show_hidden = query.starts_with('.');
     let mut scratch = MarkScratch::new();
-    let mut picked: Vec<(Placement, &DirEntryInfo, Vec<usize>)> = entries
+    let mut picked: Vec<(Placement, Coverage, &DirEntryInfo, Vec<usize>)> = entries
         .iter()
         .filter(|e| !query.is_empty() || !e.name.contains('/'))
         .filter(|e| show_hidden || !has_dot_component(&e.name))
@@ -711,18 +797,19 @@ fn tiered_paths(
                 word_starts: step.word_starts(),
             };
             rank(&matcher, &subject, &mut scratch)
-                .map(|ranked| (ranked.placement, e, ranked.label_marks))
+                .map(|r| (r.placement, r.coverage, e, r.label_marks))
         })
         .collect();
-    // Ordered by placement, then by `listing_order`: stably by the second, then
-    // stably by the first. A walk arrives in `listing_order` already
-    // ([`list_tree`]), so the first sort is one pass that confirms it, and the
-    // second compares tiers alone, never two long paths.
-    picked.sort_by(|(_, a, _), (_, b, _)| listing_order(a, b));
-    picked.sort_by_key(|(placement, _, _)| *placement);
+    // Ordered by placement, then coverage ([`tier_order`]), then by
+    // `listing_order`: stably by the last, then stably by the first two. A walk
+    // arrives in `listing_order` already ([`list_tree`]), so the first sort is one
+    // pass that confirms it, and the second compares two tiers and two integer
+    // pairs, never two long paths.
+    picked.sort_by(|(_, _, a, _), (_, _, b, _)| listing_order(a, b));
+    picked.sort_by(|(p, c, ..), (q, d, ..)| tier_order((*p, *c), (*q, *d)));
     picked
         .into_iter()
-        .map(|(placement, e, label_marks)| {
+        .map(|(placement, _, e, label_marks)| {
             let text = if e.is_dir {
                 format!("{}/", e.name)
             } else {
@@ -745,8 +832,8 @@ fn has_dot_component(rel: &str) -> bool {
     rel.starts_with('.') || rel.contains("/.")
 }
 
-/// The order `@` entries list in within one tier: folders before files, then by
-/// path.
+/// The order `@` entries list in among rows of one tier AND one [`Coverage`]:
+/// folders before files, then by path.
 fn listing_order(a: &DirEntryInfo, b: &DirEntryInfo) -> std::cmp::Ordering {
     b.is_dir.cmp(&a.is_dir).then_with(|| a.name.cmp(&b.name))
 }
@@ -796,8 +883,9 @@ pub fn settle_highlight(current: usize, len: usize, token_start_changed: bool) -
 
 /// Entries of `dir` and the folders below it, as `/`-relative paths, walked
 /// breadth first and bounded by [`COMPLETION_MAX_TREE_ENTRIES`], then returned in
-/// [`listing_order`] — the order a tier of the `@` list shows, so the walk is
-/// sorted once per read rather than on every keystroke ([`select_paths`]). Never
+/// [`listing_order`] — the order rows tied on tier and coverage show in, so the
+/// walk is sorted once per read and a keystroke's first sort only confirms it
+/// ([`select_paths`]). Never
 /// descends a symlink (no cycles), a dot-folder or a [`TREE_SKIPPED_DIRS`]
 /// folder. FAIL-SOFT: a missing or unreadable folder is empty and a failing entry
 /// is skipped.
@@ -1106,8 +1194,9 @@ mod tests {
         );
     }
 
-    /// `zeta` before `alpha`: a tier keeps the catalog's order, never the
-    /// alphabet's.
+    /// `reviewer` before `review-pr`: coverage orders a tier (6 of 8 chars against
+    /// 6 of 9). `zeta` before `alpha`: a description-only hit marks nothing, so that
+    /// tier keeps the catalog's order, never the alphabet's.
     #[test]
     fn a_name_start_hit_lists_first_then_a_name_hit_then_a_description_hit() {
         let entries = vec![
@@ -1121,15 +1210,15 @@ mod tests {
         let got = filter_commands(&entries, "review");
         assert_eq!(
             inserts(&got),
-            vec!["review-pr", "reviewer", "cr-review", "zeta", "alpha"]
+            vec!["reviewer", "review-pr", "cr-review", "zeta", "alpha"]
         );
         assert_eq!(
             got.iter()
                 .map(|c| c.description.as_deref())
                 .collect::<Vec<_>>(),
             vec![
-                None,
                 Some("Checks style"),
+                None,
                 None,
                 Some("Review a change"),
                 Some("the review loop")
@@ -1228,7 +1317,9 @@ mod tests {
     /// its name starts with the letters, above every file that only holds them. An
     /// agent that holds `l` elsewhere (`Explore`) ties the files of that tier and
     /// lists first in it; a file that starts with the letters ties `lead` and lists
-    /// after it.
+    /// after it. Within the tier of the files that only hold the `l`, the share of
+    /// the name it marks orders them: `build.rs` (1 of 8), `handle.rs` (1 of 9),
+    /// `Cargo.lock` (1 of 10).
     #[test]
     fn at_l_and_at_le_list_the_agent_lead_above_files_holding_the_letters() {
         let dir = vec![
@@ -1247,9 +1338,9 @@ mod tests {
                 "lib/",
                 "level.rs",
                 "agent-Explore",
-                "Cargo.lock",
                 "build.rs",
-                "handle.rs"
+                "handle.rs",
+                "Cargo.lock"
             ]
         );
         assert_eq!(
@@ -1462,10 +1553,11 @@ mod tests {
             inserts(&select_entries(&e, "disc")),
             vec!["src/store/discover.rs"]
         );
-        // A folder component matches too, folders first within the tier.
+        // A folder component matches too; the folder's own name holds the part, and
+        // of the two files the shorter path covers more of itself.
         assert_eq!(
             inserts(&select_entries(&e, "store")),
-            vec!["src/store/", "src/store/discover.rs", "src/store/mod.rs"]
+            vec!["src/store/", "src/store/mod.rs", "src/store/discover.rs"]
         );
     }
 
@@ -1480,11 +1572,106 @@ mod tests {
         assert_eq!(
             inserts(&select_entries(&e, "store")),
             vec![
-                "lib/store/",
                 "store.rs",
+                "lib/store/",
                 "lib/mystore.rs",
                 "lib/store/zz.rs"
             ]
+        );
+    }
+
+    /// The reported shape: `@user.service` in a NestJS backend lists the file whose
+    /// own name holds both parts above alphabetically earlier files of the SAME
+    /// tier (their name starts with `user`) whose paths are longer or hold less of
+    /// the query.
+    #[test]
+    fn a_file_whose_path_the_query_covers_most_lists_first_in_its_tier() {
+        let mut walk = vec![
+            entry("backend/src/modules/accounts/user.service.spec.ts", false),
+            entry("src/modules/audit/user-session.service.ts", false),
+            entry("src/modules/auth/user-service-token.helper.ts", false),
+            entry("src/modules/users/users.service.ts", false),
+        ];
+        walk.sort_by(listing_order);
+        assert_eq!(
+            inserts(&at_candidates(&walk, &[], "user.service")),
+            vec![
+                "src/modules/users/users.service.ts",
+                "src/modules/audit/user-session.service.ts",
+                "src/modules/auth/user-service-token.helper.ts",
+                "backend/src/modules/accounts/user.service.spec.ts",
+            ]
+        );
+    }
+
+    /// The share is of CHARS, not bytes: `abééé` (2 of 5) beats `abxxxxxx` (2 of 8),
+    /// though by bytes (2 of 8, a tie) the path order would put it last.
+    #[test]
+    fn coverage_counts_chars_not_bytes() {
+        let walk = vec![entry("abxxxxxx", false), entry("abééé", false)];
+        assert_eq!(
+            inserts(&select_entries(&walk, "ab")),
+            vec!["abééé", "abxxxxxx"]
+        );
+    }
+
+    /// Folders before files and the path are only the tie-break: rows of equal
+    /// coverage (`a0`, `a1`, `a2/`, each 1 of 2) keep them, below the row with a
+    /// higher share (`aa`, 2 of 2) and above the one with a lower (`a123`).
+    #[test]
+    fn equal_coverage_falls_back_to_folders_first_then_path() {
+        let walk = vec![
+            entry("a123", false),
+            entry("a1", false),
+            entry("a2", true),
+            entry("aa", false),
+            entry("a0", false),
+        ];
+        assert_eq!(
+            inserts(&select_entries(&walk, "a")),
+            vec!["aa", "a2/", "a0", "a1", "a123"]
+        );
+    }
+
+    /// The `/` list and the agents sort by the same rule: the share of the name the
+    /// query covers, within a tier.
+    #[test]
+    fn commands_and_agents_list_the_better_covered_name_first_in_a_tier() {
+        let entries = vec![
+            listed("review-assistant-long", None),
+            listed("reviewer", None),
+        ];
+        assert_eq!(
+            inserts(&filter_commands(&entries, "review")),
+            vec!["reviewer", "review-assistant-long"]
+        );
+        assert_eq!(
+            inserts(&select_agents(&entries, "review")),
+            vec!["agent-reviewer", "agent-review-assistant-long"]
+        );
+    }
+
+    /// `Coverage` compares by cross-multiplication: equal ratios tie whatever their
+    /// terms, a zero length is read as 1 (no intransitive tie with every row), and
+    /// the extremes of the type neither overflow nor wrap.
+    #[test]
+    fn coverage_compares_shares_by_cross_multiplication() {
+        use std::cmp::Ordering::{Equal, Greater, Less};
+        let c = Coverage::new;
+        assert_eq!(Coverage::better_first(c(1, 2), c(2, 4)), Equal);
+        assert_eq!(
+            Coverage::better_first(c(2, 5), c(1, 3)),
+            Less,
+            "higher first"
+        );
+        assert_eq!(Coverage::better_first(c(1, 3), c(2, 5)), Greater);
+        assert_eq!(Coverage::better_first(c(0, 0), c(0, 9)), Equal);
+        assert_eq!(Coverage::better_first(c(0, 0), c(1, 9)), Greater);
+        let max = usize::try_from(u32::MAX).unwrap();
+        assert_eq!(Coverage::better_first(c(max, max), c(max - 1, max)), Less);
+        assert_eq!(
+            Coverage::better_first(c(usize::MAX, usize::MAX), c(max, max)),
+            Equal
         );
     }
 
@@ -1564,9 +1751,9 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// The walk comes back in the order a tier lists in — folders first, then by
-    /// path — not in the breadth-first order it was read in, so a keystroke's sort
-    /// over it is one confirming pass.
+    /// The walk comes back in the order rows tied on tier and coverage list in —
+    /// folders first, then by path — not in the breadth-first order it was read
+    /// in, so a keystroke's first sort over it is one confirming pass.
     #[test]
     fn list_tree_returns_folders_first_then_by_path() {
         let dir = temp_dir("complete-order");
@@ -1602,8 +1789,8 @@ mod tests {
         assert_eq!(
             got,
             vec![
-                "apps/mono/src/modules/Layout/Page/ui/PageHeading/",
                 "apps/mono/src/modules/Layout/Page/ui/PageHeading/PageHeading.tsx",
+                "apps/mono/src/modules/Layout/Page/ui/PageHeading/",
             ]
         );
         std::fs::remove_dir_all(&dir).ok();
@@ -1918,7 +2105,7 @@ mod tests {
     }
 
     /// Within a word-start tier, fewer chunks first, then fewer skipped words, and
-    /// only then folders first and the path: `ClickAwayListener` (`c` + `a` +
+    /// only then coverage, folders first and the path: `ClickAwayListener` (`c` + `a` +
     /// `lis`) lists below both `Category…Listings` names though it is a folder, and
     /// `CategoryFooListings` skips a word, so it follows `CategoryListings`.
     #[test]
@@ -2323,8 +2510,8 @@ mod tests {
         assert_eq!(
             written(&list),
             vec![
-                "src/modules/sitemaps/sitemaps-storage.service.ts ",
                 "src/modules/storage/site-settings.ts ",
+                "src/modules/sitemaps/sitemaps-storage.service.ts ",
             ]
         );
         assert_eq!(
@@ -2334,7 +2521,7 @@ mod tests {
     }
 
     /// `@sitemaps/` names no folder at the root, so it lists every path holding
-    /// `sitemaps`, folders first; a folder pick writes `path/` with no space, so
+    /// `sitemaps`, the most covered first; a folder pick writes `path/` with no space, so
     /// the list reopens on that REAL folder through the folder step.
     #[test]
     fn a_slash_query_naming_no_real_folder_lists_every_path_holding_it() {
@@ -2342,8 +2529,8 @@ mod tests {
             written(&at_list_over(&sitemaps_tree(), &[], "sitemaps/")),
             vec![
                 "src/modules/sitemaps/",
-                "src/modules/sitemaps/sitemaps-storage.service.ts ",
                 "src/modules/sitemaps/sitemaps.controller.ts ",
+                "src/modules/sitemaps/sitemaps-storage.service.ts ",
             ]
         );
     }
@@ -2397,7 +2584,7 @@ mod tests {
             tree.as_slice()
         });
         assert_eq!(list.dir_part, "/etc/");
-        assert_eq!(written(&list), vec!["/etc/hostname ", "/etc/hosts "]);
+        assert_eq!(written(&list), vec!["/etc/hosts ", "/etc/hostname "]);
         let other = vec![entry("x.rs", false)];
         let list = at_list("../other/", at_candidates(&other, &[], "../other/"), || {
             tree.as_slice()
@@ -2428,8 +2615,8 @@ mod tests {
         assert_eq!(
             marked_labels(&at_list_over(&sitemaps_tree(), &[], "modules/site-stor").candidates),
             vec![
-                "src/[modules]/[site]maps/[site]maps-[stor]age.service.ts",
                 "src/[modules]/[stor]age/[site]-settings.ts",
+                "src/[modules]/[site]maps/[site]maps-[stor]age.service.ts",
             ]
         );
     }
@@ -2517,8 +2704,8 @@ mod tests {
             marked_labels(&select_entries(&sitemaps_tree(), "maps")),
             vec![
                 "src/modules/site[maps]/",
-                "src/modules/site[maps]/site[maps]-storage.service.ts",
                 "src/modules/site[maps]/site[maps].controller.ts",
+                "src/modules/site[maps]/site[maps]-storage.service.ts",
             ]
         );
         assert_eq!(
