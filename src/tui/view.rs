@@ -43,7 +43,7 @@ use crate::search::SearchMode;
 use crate::store::preview::{self, CellRegion, FoldRegion, LinkRegion, SubagentRegion};
 use crate::store::skills::CommandKind;
 use crate::store::subagents::{Subagent, SubagentRecord, SubagentStatus};
-use crate::store::{lineage, FailedTask};
+use crate::store::{lineage, Failure, FailureKind};
 
 use super::app::{
     resolve_list_width, session_model_text, App, ComposeDefault, ContentPos, InterruptRoute, Modal,
@@ -352,14 +352,15 @@ const AGENT_UNBOUND_MARKER: &str = "  [unbound]";
 
 /// The marker a session row wears while a background task it launched stands
 /// FAILED and the user has not written into the session since (see
-/// [`Session::failed_task`](crate::store::Session::failed_task)).
+/// [`Session::failure`](crate::store::Session::failure), kind
+/// [`FailureKind::Task`]).
 ///
 /// # What it asserts
 ///
 /// EXACTLY this: claude delivered a `failed` task notification into this
 /// transcript, and no later record in it is the user's own prompt, typed or a
 /// quick reply. The precise account is claude's own `<summary>`, which the
-/// preview banner quotes when the notice carries one ([`failed_task_banner`]);
+/// preview banner quotes when the notice carries one ([`failure_banner`]);
 /// the row only says where to look.
 ///
 /// "task", not "agent", because the notification is claude's `task-notification`
@@ -377,8 +378,28 @@ const AGENT_UNBOUND_MARKER: &str = "  [unbound]";
 /// half-drawn `[task fai`.
 ///
 /// Carries its own leading gap, exactly as [`AGENT_UNBOUND_MARKER`] does, so the
-/// width reserved is the width drawn.
+/// width reserved is the width drawn. Read it through [`failure_marker`], never
+/// by kind-blind width: the two kinds' markers are separate strings that merely
+/// happen to be as wide as each other.
 const FAILED_TASK_MARKER: &str = "  [task failed]";
+
+/// The marker a session row wears while its own latest turn is an API error that
+/// no later turn has answered (kind [`FailureKind::Turn`]): claude wrote the
+/// failed call into the transcript and the session has not moved on. Worded and
+/// fitted like [`FAILED_TASK_MARKER`]; the account is claude's own error text,
+/// which the banner quotes ([`failure_banner`]).
+const FAILED_TURN_MARKER: &str = "  [turn failed]";
+
+fn failure_marker(kind: FailureKind) -> &'static str {
+    match kind {
+        FailureKind::Task => FAILED_TASK_MARKER,
+        FailureKind::Turn => FAILED_TURN_MARKER,
+    }
+}
+
+fn failure_marker_cols(failed: Option<FailureKind>) -> usize {
+    failed.map_or(0, |kind| failure_marker(kind).chars().count())
+}
 
 /// The badge a row wears while snapback's own `Ctrl-X w` move of it is in flight
 /// (`App::moving_on`), drawn right after the timestamp. It names what snapback is
@@ -391,12 +412,16 @@ const FAILED_TASK_MARKER: &str = "  [task failed]";
 const MOVING_ROW_BADGE: &str = "moving\u{2026}  ";
 
 /// What the preview banner says ahead of claude's own words when the selected
-/// session carries a failed background task (see [`failed_task_banner`]).
+/// session carries a failed background task (see [`failure_banner`]).
 ///
 /// Lower-case board voice, matching the reported-agent status (`bg done`) the same
 /// pinned row can fall back to, and worded for the task rather than the agent for
 /// the reason [`FAILED_TASK_MARKER`] gives.
 const FAILED_TASK_BANNER_LEAD: &str = "background task failed";
+
+/// The same lead for a failed turn ([`FailureKind::Turn`]): the session's own
+/// latest turn ended in an API error.
+const FAILED_TURN_BANNER_LEAD: &str = "turn failed";
 
 /// How many leading chars of a `session_id` a lineage CHILD row shows — every
 /// child but a named fork, which draws [`FORK_GLYPH`] and its name there instead.
@@ -1032,7 +1057,7 @@ fn render_list(frame: &mut Frame, app: &mut App, area: Rect) {
                         name: name.as_deref(),
                         id: &session.session_id,
                         msg_count: session.msg_count,
-                        failed: session.failed_task.is_some(),
+                        failed: session.failure.as_ref().map(|failure| failure.kind),
                         unbound: app.lost_agent_bindings.contains(&session.session_id),
                         hidden: soft_hidden,
                     };
@@ -1064,20 +1089,21 @@ fn render_list(frame: &mut Frame, app: &mut App, area: Rect) {
                 let marker = (*hidden > 0).then(|| lineage_marker(*hidden));
                 let fold_width = marker.as_ref().map_or(0, |m| m.chars().count());
                 let used: usize = spans.iter().map(Span::width).sum();
-                // The failed-task marker: a field of the session this row already
-                // holds, so no lookup at all. DROPPED, never clipped, when the row
-                // cannot fit it even with no label: a half-drawn `[task fai`
+                // The failure marker (either kind): a field of the session this row
+                // already holds, so no lookup at all. DROPPED, never clipped, when
+                // the row cannot fit it even with no label: a half-drawn `[task fai`
                 // asserts nothing, and a marker that overruns pushes the row's
                 // content off the edge. Same discipline as `fit_child_msgs` on the
                 // child row. Decided BEFORE the #80811 badge because it is the one
                 // that wants the user, so a pane with room for only one keeps it.
-                let failed = session.failed_task.is_some()
-                    && used + fold_width + FAILED_TASK_MARKER.chars().count() <= content_width;
-                let failed_width = if failed {
-                    FAILED_TASK_MARKER.chars().count()
-                } else {
-                    0
-                };
+                let failed = session
+                    .failure
+                    .as_ref()
+                    .map(|failure| failure.kind)
+                    .filter(|&kind| {
+                        used + fold_width + failure_marker_cols(Some(kind)) <= content_width
+                    });
+                let failed_width = failure_marker_cols(failed);
                 // The #80811 badge: a single lookup against the set derived once
                 // per reload, using the id this row already holds. Never a scan.
                 // Dropped whole on the same terms, against what is left.
@@ -1094,7 +1120,7 @@ fn render_list(frame: &mut Frame, app: &mut App, area: Rect) {
                     } else {
                         0
                     };
-                // The reason fills what the label's floor, `(+N)`, `[task failed]`
+                // The reason fills what the label's floor, `(+N)`, the failure marker
                 // and `[unbound]` leave — `[hidden]` too, which is drawn whatever
                 // the width — AFTER every one of them was decided against `used`.
                 let hidden_width = if soft_hidden {
@@ -1139,8 +1165,8 @@ fn render_list(frame: &mut Frame, app: &mut App, area: Rect) {
                         Style::default().add_modifier(Modifier::DIM),
                     ));
                 }
-                if failed {
-                    spans.push(failed_task_marker_span());
+                if let Some(kind) = failed {
+                    spans.push(failure_marker_span(kind));
                 }
                 if unbound {
                     spans.push(unbound_marker_span());
@@ -1189,7 +1215,7 @@ fn unbound_marker_span() -> Span<'static> {
     Span::styled(AGENT_UNBOUND_MARKER, Style::default().fg(Color::Yellow))
 }
 
-/// The color that says "a background task failed" — the row marker and the
+/// The color that says "a background task or a turn failed" — the row markers and the
 /// banner sentence alike, so the two surfaces read as one fact — and, for the
 /// same fact about a subagent's run, the subagent view title's `failed`.
 ///
@@ -1199,15 +1225,15 @@ fn unbound_marker_span() -> Span<'static> {
 /// STYLING).
 const FAILED_TASK_COLOR: Color = preview::FAILED_COLOR;
 
-/// The styled [`FAILED_TASK_MARKER`] span, built in ONE place so the head row
+/// The styled [`failure_marker`] span, built in ONE place so the head row
 /// and a child row can never draw the same fact in two different styles.
 ///
 /// Deliberately NOT `DIM` — dim is this row's footnote weight, and an unanswered
 /// failure is not a footnote — and deliberately not `BOLD`, so a trailing marker
 /// does not outrank the label it sits beside (the same weighing as
 /// [`unbound_marker_span`]).
-fn failed_task_marker_span() -> Span<'static> {
-    Span::styled(FAILED_TASK_MARKER, Style::default().fg(FAILED_TASK_COLOR))
+fn failure_marker_span(kind: FailureKind) -> Span<'static> {
+    Span::styled(failure_marker(kind), Style::default().fg(FAILED_TASK_COLOR))
 }
 
 /// The styled [`HIDDEN_ROW_MARKER`] span, built in ONE place so the head row and a
@@ -1432,8 +1458,8 @@ const BANNER_AGE_SEPARATOR: &str = " \u{b7} ";
 ///
 /// This answers the RESERVATION, which is the question both callers actually need.
 /// What the row finally SHOWS is resolved in [`render_preview`], after the scroll
-/// offset is known, by ONE precedence: a FAILED background task the session still
-/// carries ([`failed_task_banner_line`]) outranks everything else and stands ALONE on
+/// offset is known, by ONE precedence: a failure the session still carries, of
+/// either kind ([`failure_banner_line`]), outranks everything else and stands ALONE on
 /// the row; otherwise the marker of the turn at the top of the viewport
 /// ([`marker_at_top`]), followed — for a LIVE agent only — by its status and age
 /// ([`marker_with_live_status`]). The line returned here reaches the screen only when
@@ -1645,7 +1671,7 @@ fn banner_status_span(text: String) -> Span<'static> {
 /// rides after it. The row is never wrapped, so on a narrow pane the age is cut off
 /// first, then the status, and the marker last; for a live agent's session the row is
 /// therefore no longer exactly the marker line. A standing failure never reaches
-/// here: [`failed_task_banner_line`] outranks the marker and its suffix alike.
+/// here: [`failure_banner_line`] outranks the marker and its suffix alike.
 fn marker_with_live_status(app: &App, mut marker: Line<'static>) -> Line<'static> {
     // Not while THIS board's reply is in flight: the tail's `cooking…` says it.
     let live = app
@@ -1661,17 +1687,18 @@ fn marker_with_live_status(app: &App, mut marker: Line<'static>) -> Line<'static
     marker
 }
 
-/// The pinned row's line while the SELECTED session carries a failed background task
-/// ([`Session::failed_task`](crate::store::Session::failed_task)), or `None` when it
+/// The pinned row's line while the SELECTED session carries a failure
+/// ([`Session::failure`](crate::store::Session::failure)), or `None` when it
 /// carries none (or nothing is selected).
 ///
 /// It OUTRANKS every other line the row can show: [`render_preview`]'s banner remap
 /// asks this FIRST, so while the failure stands the pinned row says it ALONE —
-/// [`failed_task_banner`]'s sentence, claude's own summary quoted verbatim — ahead of
+/// [`failure_banner`]'s sentence, claude's own words quoted verbatim — ahead of
 /// the turn marker at the top of the viewport (and the status and age a live agent's
 /// marker carries) and of the reported-status fallback [`preview_banner`] carries.
 /// The sticky turn header therefore gives way on such a session until the user
-/// writes into it and the parse clears the flag: an unanswered failure is the one
+/// writes into it (or, for a failed turn, the session takes any later turn) and the
+/// parse clears the flag: an unanswered failure is the one
 /// fact on that row that wants the user, while the turn being read is still on screen
 /// in the transcript beneath it.
 ///
@@ -1680,63 +1707,68 @@ fn marker_with_live_status(app: &App, mut marker: Line<'static>) -> Line<'static
 /// SHOWS — a draft card or an in-flight reply that suppressed the row keeps it
 /// suppressed, and the split and the click hit-test are untouched. Read-only over
 /// the selected session's own parsed field: no new `App` state, no I/O.
-fn failed_task_banner_line(app: &App) -> Option<Line<'static>> {
-    let task = app
+fn failure_banner_line(app: &App) -> Option<Line<'static>> {
+    let failure = app
         .selected
         .as_deref()
         .and_then(|selected| app.session_by_id(selected))
-        .and_then(|session| session.failed_task.as_ref())?;
+        .and_then(|session| session.failure.as_ref())?;
     // The banner's own BOLD weight, in the failure color the row marker wears
     // ([`FAILED_TASK_COLOR`]), so the row and the pane read as one fact.
     Some(Line::from(Span::styled(
-        failed_task_banner(task),
+        failure_banner(failure),
         Style::default()
             .fg(FAILED_TASK_COLOR)
             .add_modifier(Modifier::BOLD),
     )))
 }
 
-/// The banner sentence for a failed background task:
-/// `background task failed at <when>: <claude's summary>`, or without the
+/// The banner sentence for a failure:
+/// `background task failed at <when>: <claude's summary>` for a task and
+/// `turn failed at <when>: <claude's error text>` for a turn, or without the
 /// `at <when>` when the notice carried no readable timestamp, and without the
-/// `: <claude's summary>` when there is nothing to quote ([`quotable_summary`]) —
+/// `: <claude's words>` when there is nothing to quote ([`quotable_text`]) —
 /// never a dangling colon.
 ///
-/// The summary is QUOTED, never paraphrased: it goes in exactly as the parse kept
-/// it — the `<summary>` tag's inner text — so the user reads claude's own account
-/// (`Agent "…" failed: Agent stalled: no progress for 600s …`). The time is the
-/// NOTICE's, not the session's, and is drawn with the row's own [`short_time`]
-/// so the two read alike; it is what tells a failure from this morning apart from
-/// one left standing for days, since the flag clears only when the user writes.
+/// The words are QUOTED, never paraphrased: they go in exactly as the parse kept
+/// them — the `<summary>` tag's inner text, or the error record's text — so the
+/// user reads claude's own account (`Agent "…" failed: Agent stalled: …`,
+/// `API Error: Can't reach the API server …`). The time is the NOTICE's (the error
+/// record's, for a turn), not the session's, and is drawn with the row's own
+/// [`short_time`] so the two read alike; it is what tells a failure from this
+/// morning apart from one left standing for days.
 ///
-/// TERMINAL-SAFE by construction rather than by rewriting: a summary is rendered
+/// TERMINAL-SAFE by construction rather than by rewriting: the text is rendered
 /// through a ratatui `Span`, whose graphemes drop control characters before they
 /// reach the buffer, so a stray escape in claude's text can never be emitted raw.
 /// Pure, so the wording is tested without a terminal.
-fn failed_task_banner(task: &FailedTask) -> String {
-    let lead = match task.timestamp {
-        Some(when) => format!("{FAILED_TASK_BANNER_LEAD} at {}", short_time(Some(when))),
-        None => FAILED_TASK_BANNER_LEAD.to_string(),
+fn failure_banner(failure: &Failure) -> String {
+    let lead_words = match failure.kind {
+        FailureKind::Task => FAILED_TASK_BANNER_LEAD,
+        FailureKind::Turn => FAILED_TURN_BANNER_LEAD,
     };
-    match quotable_summary(&task.summary) {
-        Some(summary) => format!("{lead}: {summary}"),
+    let lead = match failure.timestamp {
+        Some(when) => format!("{lead_words} at {}", short_time(Some(when))),
+        None => lead_words.to_string(),
+    };
+    match quotable_text(&failure.text) {
+        Some(text) => format!("{lead}: {text}"),
         None => lead,
     }
 }
 
-/// The summary [`failed_task_banner`] quotes, or `None` when there is nothing
-/// to quote.
+/// The text [`failure_banner`] quotes, or `None` when there is nothing to quote.
 ///
-/// `None` for the EMPTY summary the parse keeps when a `failed` notice carried
-/// no readable `<summary>` (absent, never closed, or empty), and for one made
-/// only of whitespace and control characters: the banner's `Span` drops the
-/// control characters and draws the whitespace blank, so quoting it would leave
-/// the same dangling `: ` with nothing after it. Otherwise the summary itself,
-/// UNTOUCHED — blankness is decided on the text, but what is quoted is still
-/// claude's words verbatim, padding included. Pure.
-fn quotable_summary(summary: &str) -> Option<&str> {
-    let blank = summary.chars().all(|c| c.is_whitespace() || c.is_control());
-    (!blank).then_some(summary)
+/// `None` for the EMPTY text the parse keeps when a notice carried no readable
+/// words (a `<summary>` absent, never closed, or empty; an error record with no
+/// text block), and for one made only of whitespace and control characters: the
+/// banner's `Span` drops the control characters and draws the whitespace blank, so
+/// quoting it would leave the same dangling `: ` with nothing after it. Otherwise
+/// the text itself, UNTOUCHED — blankness is decided on the text, but what is
+/// quoted is still claude's words verbatim, padding included. Pure.
+fn quotable_text(text: &str) -> Option<&str> {
+    let blank = text.chars().all(|c| c.is_whitespace() || c.is_control());
+    (!blank).then_some(text)
 }
 
 /// Braille spinner frames for the in-flight send indicator. Plain glyphs (no ANSI),
@@ -3168,10 +3200,9 @@ fn render_preview(frame: &mut Frame, app: &mut App, area: Rect) {
     // row of the viewport, so who spoke — under which agent, on which model, when —
     // stays readable long after that turn's own marker scrolled off the top of a
     // long answer. A LIVE agent's status and age ride after that marker on the same
-    // row (`marker_with_live_status`) — unless a background task it launched FAILED
-    // and the user has not written into it since, in which case the row quotes
-    // claude's own account of the failure instead, alone
-    // (`failed_task_banner_line`). This call answers only
+    // row (`marker_with_live_status`) — unless the session carries a standing
+    // failure of either kind, in which case the row quotes claude's own account of
+    // it instead, alone (`failure_banner_line`). This call answers only
     // WHETHER that row is reserved, and carries its fallback line for a transcript
     // with no marker at all (`preview_banner`); the row's CONTENT is resolved
     // further down, once the scroll offset is known. It is PINNED as its own layout
@@ -3299,7 +3330,7 @@ fn render_preview(frame: &mut Frame, app: &mut App, area: Rect) {
 
     // Nothing selected (no text AND no banner, since a banner implies a SELECTED
     // session). A selected session whose transcript is still empty falls through
-    // instead: its banner is the one thing worth drawing (a failed task's sentence,
+    // instead: its banner is the one thing worth drawing (a failure's sentence,
     // or a reported agent's status), and keeping the banner unconditional is what
     // lets the hit-test below derive the same geometry from `banner.is_some()` alone.
     let nothing_to_draw = !showing_card && reply_tail.is_none() && transcript_lines == 0;
@@ -3500,10 +3531,11 @@ fn render_preview(frame: &mut Frame, app: &mut App, area: Rect) {
     // know which turn is under the pinned row. ONE precedence decides it, in this
     // one expression and nowhere else:
     //
-    // 1. a FAILED background task the selected session still carries
-    //    ([`failed_task_banner_line`]) — claude's own account of the failure, in
-    //    `FAILED_TASK_COLOR`, ALONE on the row. It outranks the turn marker, so the
-    //    sticky header gives way on such a session until the user writes into it;
+    // 1. a failure the selected session still carries, a failed background task
+    //    or a failed turn ([`failure_banner_line`]) — claude's own account of the
+    //    failure, in `FAILED_TASK_COLOR`, ALONE on the row. It outranks the turn
+    //    marker, so the sticky header gives way on such a session until the failure
+    //    clears (each kind's own rule: `Session::failure`);
     // 2. otherwise the marker `Line` of the turn now sitting at the TOP of the
     //    viewport ([`App::preview_marker_at`]), in every scroll state including the
     //    default bottom-anchored one (re-armed on every selection change). For a
@@ -3547,7 +3579,7 @@ fn render_preview(frame: &mut Frame, app: &mut App, area: Rect) {
                 .preview_marker_at(inner_width, marker_row)
                 .unwrap_or_default();
         }
-        failed_task_banner_line(app)
+        failure_banner_line(app)
             .or_else(|| {
                 app.preview_marker_at(inner_width, marker_row)
                     .map(|marker| marker_with_live_status(app, marker))
@@ -7193,8 +7225,7 @@ struct ChildFacts<'a> {
     id: &'a str,
     /// The turn count [`fit_child_msgs`] weighs.
     msg_count: usize,
-    /// A background task this session launched stands failed.
-    failed: bool,
+    failed: Option<FailureKind>,
     /// The #80811 lost-binding badge.
     unbound: bool,
     /// The session is soft-hidden.
@@ -7288,11 +7319,11 @@ fn child_tail(
 }
 
 /// Which trailing markers a lineage CHILD row draws, in drawing order:
-/// [`FAILED_TASK_MARKER`], [`AGENT_UNBOUND_MARKER`], [`HIDDEN_ROW_MARKER`].
+/// [`failure_marker`] (task or turn), [`AGENT_UNBOUND_MARKER`], [`HIDDEN_ROW_MARKER`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ChildMarkers {
-    /// A background task this session launched stands failed.
-    failed: bool,
+    /// The failure marker kept, and its kind; `None` when none applies or fits.
+    failed: Option<FailureKind>,
     /// The #80811 lost-binding badge.
     unbound: bool,
     /// The session is soft-hidden (drawn only while show-hidden is on).
@@ -7302,15 +7333,15 @@ struct ChildMarkers {
 impl ChildMarkers {
     /// The columns the kept markers draw, each with the leading gap it carries.
     fn width(self) -> usize {
-        [
-            (self.failed, FAILED_TASK_MARKER),
-            (self.unbound, AGENT_UNBOUND_MARKER),
-            (self.hidden, HIDDEN_ROW_MARKER),
-        ]
-        .into_iter()
-        .filter(|&(kept, _)| kept)
-        .map(|(_, marker)| marker.chars().count())
-        .sum()
+        failure_marker_cols(self.failed)
+            + [
+                (self.unbound, AGENT_UNBOUND_MARKER),
+                (self.hidden, HIDDEN_ROW_MARKER),
+            ]
+            .into_iter()
+            .filter(|&(kept, _)| kept)
+            .map(|(_, marker)| marker.chars().count())
+            .sum::<usize>()
     }
 }
 
@@ -7318,14 +7349,14 @@ impl ChildMarkers {
 /// after `used`.
 ///
 /// Each is a fact about the SESSION, not about its place in the fold, so a child
-/// draws it like a head does: a background fork inherits its parent's failed task
-/// until its own first prompt, and a downgraded fork sits in a child row when a
+/// draws it like a head does: a background fork inherits its parent's failure
+/// until its own first turn, and a downgraded fork sits in a child row when a
 /// third member heads. Decided in drawing order, each against what the ones kept
 /// before it leave, and each DROPPED WHOLE when it does not fit — a half-drawn
-/// `[task fai` asserts nothing. The failed task goes first because it is the
+/// `[task fai` asserts nothing. The failure goes first because it is the
 /// marker that wants the user. Pure.
 fn fit_child_markers(
-    failed: bool,
+    failed: Option<FailureKind>,
     unbound: bool,
     hidden: bool,
     content_width: usize,
@@ -7340,7 +7371,7 @@ fn fit_child_markers(
         fits
     };
     ChildMarkers {
-        failed: keep(failed, FAILED_TASK_MARKER),
+        failed: failed.filter(|&kind| keep(true, failure_marker(kind))),
         unbound: keep(unbound, AGENT_UNBOUND_MARKER),
         hidden: keep(hidden, HIDDEN_ROW_MARKER),
     }
@@ -7348,8 +7379,8 @@ fn fit_child_markers(
 
 /// Push the spans of the markers `markers` kept, in drawing order.
 fn push_child_markers(spans: &mut Vec<Span<'_>>, markers: ChildMarkers) {
-    if markers.failed {
-        spans.push(failed_task_marker_span());
+    if let Some(kind) = markers.failed {
+        spans.push(failure_marker_span(kind));
     }
     if markers.unbound {
         spans.push(unbound_marker_span());
@@ -8362,7 +8393,7 @@ mod tests {
             background: false,
             has_agent_name: false,
             has_agent_setting: false,
-            failed_task: None,
+            failure: None,
             custom_title: None,
             task_ledger: Default::default(),
         }
@@ -10088,7 +10119,7 @@ mod tests {
             background: false,
             has_agent_name: false,
             has_agent_setting: false,
-            failed_task: None,
+            failure: None,
             custom_title: None,
             task_ledger: Default::default(),
         }
@@ -13417,7 +13448,7 @@ going until a third line | alice |\n\
             background: false,
             has_agent_name: false,
             has_agent_setting: false,
-            failed_task: None,
+            failure: None,
             custom_title: None,
             task_ledger: Default::default(),
         }
@@ -15951,7 +15982,7 @@ going until a third line | alice |\n\
             background: false,
             has_agent_name: false,
             has_agent_setting: false,
-            failed_task: None,
+            failure: None,
             custom_title: None,
             task_ledger: Default::default(),
         }
@@ -16134,7 +16165,7 @@ going until a third line | alice |\n\
             background: false,
             has_agent_name: false,
             has_agent_setting: false,
-            failed_task: None,
+            failure: None,
             custom_title: None,
             task_ledger: Default::default(),
         }
@@ -16269,7 +16300,7 @@ going until a third line | alice |\n\
             background: false,
             has_agent_name: false,
             has_agent_setting: false,
-            failed_task: None,
+            failure: None,
             custom_title: None,
             task_ledger: Default::default(),
         }
@@ -16472,7 +16503,7 @@ going until a third line | alice |\n\
             background: false,
             has_agent_name: false,
             has_agent_setting: false,
-            failed_task: None,
+            failure: None,
             custom_title: None,
             task_ledger: Default::default(),
         }
@@ -17013,7 +17044,7 @@ going until a third line | alice |\n\
             background: false,
             has_agent_name: false,
             has_agent_setting: false,
-            failed_task: None,
+            failure: None,
             custom_title: None,
             task_ledger: Default::default(),
         }
@@ -18329,9 +18360,10 @@ going until a third line | alice |\n\
 
     /// A failed background task as the store derives it, stamped at `unix_secs`
     /// (or undated).
-    fn failed_task(summary: &str, unix_secs: Option<i64>) -> FailedTask {
-        FailedTask {
-            summary: summary.to_string(),
+    fn failed_task(summary: &str, unix_secs: Option<i64>) -> Failure {
+        Failure {
+            kind: FailureKind::Task,
+            text: summary.to_string(),
             timestamp: unix_secs
                 .map(|s| OffsetDateTime::from_unix_timestamp(s).expect("a valid test timestamp")),
         }
@@ -18352,12 +18384,12 @@ going until a third line | alice |\n\
     fn the_failed_task_banner_quotes_claudes_summary_verbatim() {
         let summary = " Agent \"Remediate  findings\" failed: Agent stalled: no progress for 600s ";
         assert_eq!(
-            failed_task_banner(&failed_task(summary, Some(FAILED_AT))),
+            failure_banner(&failed_task(summary, Some(FAILED_AT))),
             format!("background task failed at 2023-11-14 22:13: {summary}")
         );
         // Undated: the sentence drops the time rather than inventing a `--`.
         assert_eq!(
-            failed_task_banner(&failed_task(summary, None)),
+            failure_banner(&failed_task(summary, None)),
             format!("background task failed: {summary}")
         );
     }
@@ -18371,16 +18403,96 @@ going until a third line | alice |\n\
     fn the_failed_task_banner_quotes_nothing_when_there_is_no_summary() {
         for summary in ["", "   ", "\t\n", "\u{1b}"] {
             assert_eq!(
-                failed_task_banner(&failed_task(summary, Some(FAILED_AT))),
+                failure_banner(&failed_task(summary, Some(FAILED_AT))),
                 "background task failed at 2023-11-14 22:13",
                 "nothing to quote in {summary:?}, so no colon and no quote"
             );
             assert_eq!(
-                failed_task_banner(&failed_task(summary, None)),
+                failure_banner(&failed_task(summary, None)),
                 "background task failed",
                 "undated, and still nothing to quote in {summary:?}"
             );
         }
+    }
+
+    /// A failed TURN as the store derives it, stamped at `unix_secs` (or undated).
+    fn failed_turn(text: &str, unix_secs: Option<i64>) -> Failure {
+        Failure {
+            kind: FailureKind::Turn,
+            ..failed_task(text, unix_secs)
+        }
+    }
+
+    /// claude's error text for a lost connection, as the parse keeps it.
+    const TURN_ERROR: &str =
+        "API Error: Can't reach the API server \u{2014} check your internet or DNS (ENOTFOUND)";
+
+    /// The turn banner is `turn failed at <when>: <claude's text>`, the text exactly
+    /// as claude wrote it, the time the error record's; the time and the quote each
+    /// drop alone, and neither leaves a dangling colon.
+    #[test]
+    fn the_failed_turn_banner_quotes_claudes_error_text_verbatim() {
+        let padded = format!(" {TURN_ERROR}  ");
+        assert_eq!(
+            failure_banner(&failed_turn(&padded, Some(FAILED_AT))),
+            format!("turn failed at 2023-11-14 22:13: {padded}")
+        );
+        assert_eq!(
+            failure_banner(&failed_turn(TURN_ERROR, None)),
+            format!("turn failed: {TURN_ERROR}")
+        );
+        for text in ["", "   ", "\t\n", "\u{1b}"] {
+            assert_eq!(
+                failure_banner(&failed_turn(text, Some(FAILED_AT))),
+                "turn failed at 2023-11-14 22:13",
+                "nothing to quote in {text:?}"
+            );
+            assert_eq!(
+                failure_banner(&failed_turn(text, None)),
+                "turn failed",
+                "undated and nothing to quote in {text:?}"
+            );
+        }
+    }
+
+    /// The two kinds are worded apart on both surfaces, and their markers cost the
+    /// same columns, which is what the head row's and the child row's fitting reserve.
+    #[test]
+    fn the_two_failure_kinds_are_worded_apart_and_fit_alike() {
+        assert_eq!(failure_marker(FailureKind::Task).trim(), "[task failed]");
+        assert_eq!(failure_marker(FailureKind::Turn).trim(), "[turn failed]");
+        assert_eq!(failure_marker_cols(None), 0);
+        for kind in [FailureKind::Task, FailureKind::Turn] {
+            assert_eq!(
+                failure_marker_cols(Some(kind)),
+                failure_marker(kind).chars().count(),
+                "the width reserved is the width drawn"
+            );
+            assert!(
+                failure_marker(kind).starts_with("  ["),
+                "carries its own gap"
+            );
+        }
+        assert_eq!(
+            failure_banner(&failed_task("x", None)),
+            "background task failed: x"
+        );
+        assert_eq!(failure_banner(&failed_turn("x", None)), "turn failed: x");
+    }
+
+    /// The turn failure leads the pinned row like the task one does, read off the
+    /// drawn pane, quoting claude and dated by the error's own time.
+    #[test]
+    fn a_session_whose_latest_turn_failed_leads_with_a_banner_quoting_claude() {
+        let (width, height) = BANNER_PANE;
+        let mut session = sample_session();
+        session.failure = Some(failed_turn(SHORT_FAILURE, Some(FAILED_AT)));
+        let mut app = App::new(vec![session], Scope::All, PathBuf::from("/tmp/launch"));
+        let rows = inner_rows(&mut app, width, height);
+        assert_eq!(
+            rows[0],
+            format!("turn failed at 2023-11-14 22:13: {SHORT_FAILURE}")
+        );
     }
 
     /// The failure banner, read off the DRAWN pane: a session claude never
@@ -18392,7 +18504,7 @@ going until a third line | alice |\n\
     fn a_session_whose_background_task_failed_leads_with_a_banner_quoting_claude() {
         let (width, height) = BANNER_PANE;
         let mut session = sample_session();
-        session.failed_task = Some(failed_task(SHORT_FAILURE, Some(FAILED_AT)));
+        session.failure = Some(failed_task(SHORT_FAILURE, Some(FAILED_AT)));
         let mut app = App::new(vec![session], Scope::All, PathBuf::from("/tmp/launch"));
         assert!(
             app.reported_agent("sess-normal-1").is_none(),
@@ -18469,7 +18581,7 @@ going until a third line | alice |\n\
             "premise: with no failure, the reported status is what the row shows"
         );
 
-        app.sessions[0].failed_task = Some(failed_task(SHORT_FAILURE, None));
+        app.sessions[0].failure = Some(failed_task(SHORT_FAILURE, None));
         let sentence = format!("background task failed: {SHORT_FAILURE}");
         let rows = inner_rows(&mut app, width, height);
         assert_eq!(
@@ -18603,7 +18715,7 @@ going until a third line | alice |\n\
             "premise: with no failure, the aged status is what the row shows"
         );
 
-        app.sessions[0].failed_task = Some(failed_task(SHORT_FAILURE, None));
+        app.sessions[0].failure = Some(failed_task(SHORT_FAILURE, None));
         let rows = inner_rows(&mut app, width, height);
         assert_eq!(
             rows[0],
@@ -18696,7 +18808,7 @@ going until a third line | alice |\n\
             ReportedAgent::fixture("interactive", None, Some("busy")).with_pid(LIVE_PID);
         agent.started_at_ms = Some(STARTED_AT);
         let mut app = reported_app(session, agent, Some(POLLED_46M_LATER));
-        app.sessions[0].failed_task = Some(failed_task(SHORT_FAILURE, None));
+        app.sessions[0].failure = Some(failed_task(SHORT_FAILURE, None));
         app.sending = vec![Sending {
             session_id: "sess-normal-1".to_string(),
             message: "1a".to_string(),
@@ -20783,7 +20895,7 @@ going until a third line | alice |\n\
             "premise: with no failure, the row names the turn marker and the live status"
         );
 
-        app.sessions[0].failed_task = Some(failed_task(SHORT_FAILURE, None));
+        app.sessions[0].failure = Some(failed_task(SHORT_FAILURE, None));
         let rows = inner_rows(&mut app, width, height);
         assert_eq!(
             rows[0],
@@ -20812,7 +20924,7 @@ going until a third line | alice |\n\
     fn a_failed_task_outranks_the_turn_marker_on_the_pinned_row() {
         let (width, height) = BANNER_PANE;
         let mut app = banner_app(Some("blocked"));
-        app.sessions[0].failed_task = Some(failed_task(SHORT_FAILURE, Some(FAILED_AT)));
+        app.sessions[0].failure = Some(failed_task(SHORT_FAILURE, Some(FAILED_AT)));
 
         let rows = inner_rows(&mut app, width, height);
         assert!(
@@ -20858,14 +20970,14 @@ going until a third line | alice |\n\
     fn the_turn_marker_returns_to_the_pinned_row_without_a_failed_task() {
         let (width, height) = BANNER_PANE;
         let mut app = banner_app(Some("blocked"));
-        app.sessions[0].failed_task = Some(failed_task(SHORT_FAILURE, Some(FAILED_AT)));
+        app.sessions[0].failure = Some(failed_task(SHORT_FAILURE, Some(FAILED_AT)));
         let rows = inner_rows(&mut app, width, height);
         assert!(
             rows[0].starts_with(FAILED_TASK_BANNER_LEAD),
             "premise: the failure holds the pinned row first: {rows:?}"
         );
 
-        app.sessions[0].failed_task = None;
+        app.sessions[0].failure = None;
         let rows = inner_rows(&mut app, width, height);
         assert!(
             is_turn_marker_row(&rows[0]),
@@ -22371,7 +22483,7 @@ going until a third line | alice |\n\
                 name,
                 id: BG_ID,
                 msg_count: 171,
-                failed: true,
+                failed: Some(FailureKind::Task),
                 unbound: true,
                 hidden: true,
             };
@@ -22533,7 +22645,7 @@ going until a third line | alice |\n\
                 .iter()
                 .position(|s| s.session_id == LONE_ID)
                 .expect("the lone row");
-            app.sessions[lone].failed_task = Some(failed_task(SHORT_FAILURE, None));
+            app.sessions[lone].failure = Some(failed_task(SHORT_FAILURE, None));
         };
         assert_the_reason_gives_way_first(
             "head with a failed task",
@@ -22547,7 +22659,7 @@ going until a third line | alice |\n\
                 .iter()
                 .position(|s| s.session_id == BG_ID)
                 .expect("the lineage head");
-            app.sessions[bg].failed_task = Some(failed_task(SHORT_FAILURE, None));
+            app.sessions[bg].failure = Some(failed_task(SHORT_FAILURE, None));
             app.lost_agent_bindings.insert(BG_ID.to_string());
         };
         assert_the_reason_gives_way_first(
@@ -22582,7 +22694,7 @@ going until a third line | alice |\n\
                 .iter()
                 .position(|s| s.session_id == ANCESTOR_ID)
                 .expect("the folded-away ancestor");
-            app.sessions[child].failed_task = Some(failed_task(SHORT_FAILURE, None));
+            app.sessions[child].failure = Some(failed_task(SHORT_FAILURE, None));
             app.lost_agent_bindings.insert(ANCESTOR_ID.to_string());
         };
         assert_the_reason_gives_way_first(
@@ -22608,7 +22720,7 @@ going until a third line | alice |\n\
                 .iter()
                 .position(|s| s.session_id == MARKED_FORK_ID)
                 .expect("the fork is on the board");
-            app.sessions[fork].failed_task = Some(failed_task(SHORT_FAILURE, None));
+            app.sessions[fork].failure = Some(failed_task(SHORT_FAILURE, None));
             app.hidden_ids.insert(MARKED_FORK_ID.to_string());
             app.toggle_show_hidden();
             app.lost_agent_bindings.insert(MARKED_FORK_ID.to_string());
@@ -25973,7 +26085,7 @@ going until a third line | alice |\n\
             background: false,
             has_agent_name: false,
             has_agent_setting: false,
-            failed_task: None,
+            failure: None,
             custom_title: None,
             task_ledger: Default::default(),
         }
@@ -26720,23 +26832,26 @@ going until a third line | alice |\n\
         let unbound = AGENT_UNBOUND_MARKER.chars().count();
         let hidden = HIDDEN_ROW_MARKER.chars().count();
         let all = ChildMarkers {
-            failed: true,
+            failed: Some(FailureKind::Task),
             unbound: true,
             hidden: true,
         };
         let none = ChildMarkers {
-            failed: false,
+            failed: None,
             unbound: false,
             hidden: false,
         };
         let width = 10 + failed + unbound + hidden;
 
-        assert_eq!(fit_child_markers(true, true, true, width, 10), all);
+        assert_eq!(
+            fit_child_markers(Some(FailureKind::Task), true, true, width, 10),
+            all
+        );
         assert_eq!(all.width(), failed + unbound + hidden);
-        assert_eq!(fit_child_markers(false, false, false, width, 10), none);
+        assert_eq!(fit_child_markers(None, false, false, width, 10), none);
         assert_eq!(none.width(), 0);
         assert_eq!(
-            fit_child_markers(true, true, true, width - 1, 10),
+            fit_child_markers(Some(FailureKind::Task), true, true, width - 1, 10),
             ChildMarkers {
                 hidden: false,
                 ..all
@@ -26744,7 +26859,13 @@ going until a third line | alice |\n\
             "one column short: the last marker goes whole"
         );
         assert_eq!(
-            fit_child_markers(true, true, true, 10 + failed + hidden, 10),
+            fit_child_markers(
+                Some(FailureKind::Task),
+                true,
+                true,
+                10 + failed + hidden,
+                10
+            ),
             ChildMarkers {
                 unbound: false,
                 ..all
@@ -26752,14 +26873,17 @@ going until a third line | alice |\n\
             "a marker that does not fit leaves its columns to the next"
         );
         assert_eq!(
-            fit_child_markers(true, true, true, 10 + failed - 1, 10),
+            fit_child_markers(Some(FailureKind::Task), true, true, 10 + failed - 1, 10),
             ChildMarkers {
                 unbound: true,
                 ..none
             },
             "too narrow for the failed task, which then leaves room for `[unbound]`"
         );
-        assert_eq!(fit_child_markers(true, true, true, 10, 10), none);
+        assert_eq!(
+            fit_child_markers(Some(FailureKind::Task), true, true, 10, 10),
+            none
+        );
     }
 
     /// The fork whose row [`render_list_keeps_a_named_forks_markers_over_its_name`]
@@ -26784,7 +26908,7 @@ going until a third line | alice |\n\
             .iter()
             .position(|s| s.session_id == MARKED_FORK_ID)
             .expect("the fork is on the board");
-        app.sessions[fork].failed_task = Some(failed_task(SHORT_FAILURE, None));
+        app.sessions[fork].failure = Some(failed_task(SHORT_FAILURE, None));
         app.hidden_ids.insert(MARKED_FORK_ID.to_string());
         app.toggle_show_hidden();
         app.lost_agent_bindings.insert(MARKED_FORK_ID.to_string());
@@ -26837,7 +26961,17 @@ going until a third line | alice |\n\
     /// Assert that `needle` is drawn on row `y` in the failure color, never DIM —
     /// read off the buffer's cells, not off the span that was built.
     fn assert_failed_marker_cells(buffer: &ratatui::buffer::Buffer, y: u16, width: u16) {
-        let needle = FAILED_TASK_MARKER.trim();
+        assert_failure_marker_cells(buffer, y, width, FAILED_TASK_MARKER);
+    }
+
+    /// [`assert_failed_marker_cells`] for the marker of either failure kind.
+    fn assert_failure_marker_cells(
+        buffer: &ratatui::buffer::Buffer,
+        y: u16,
+        width: u16,
+        marker: &str,
+    ) {
+        let needle = marker.trim();
         let x = column_of(buffer, y, width, needle);
         for (i, ch) in needle.chars().enumerate() {
             let cell = buffer
@@ -26870,7 +27004,7 @@ going until a third line | alice |\n\
             .iter()
             .position(|s| s.session_id == LONE_ID)
             .expect("the lone session is on the board");
-        app.sessions[lone].failed_task = Some(failed_task(SHORT_FAILURE, Some(FAILED_AT)));
+        app.sessions[lone].failure = Some(failed_task(SHORT_FAILURE, Some(FAILED_AT)));
         let (width, height) = LINEAGE_BOARD_SIZE;
         let buffer = drawn_list(&mut app, width, height);
 
@@ -26888,6 +27022,76 @@ going until a third line | alice |\n\
         }
     }
 
+    /// A failed TURN marks the row `[turn failed]` in the same failure color, on
+    /// that row alone, and never the `[task failed]` wording.
+    #[test]
+    fn render_list_marks_a_session_whose_latest_turn_failed() {
+        let mut app = lineage_board();
+        let lone = app
+            .sessions
+            .iter()
+            .position(|s| s.session_id == LONE_ID)
+            .expect("the lone session is on the board");
+        app.sessions[lone].failure = Some(failed_turn(TURN_ERROR, Some(FAILED_AT)));
+        let (width, height) = LINEAGE_BOARD_SIZE;
+        let buffer = drawn_list(&mut app, width, height);
+
+        let row = row_of(&buffer, width, height, LONE_LABEL);
+        let text = row_text(&buffer, row, width);
+        assert!(text.contains(FAILED_TURN_MARKER.trim()), "{text:?}");
+        assert!(!text.contains(FAILED_TASK_MARKER.trim()), "{text:?}");
+        assert_failure_marker_cells(&buffer, row, width, FAILED_TURN_MARKER);
+        for other in (0..height).filter(|&y| y != row) {
+            let text = row_text(&buffer, other, width);
+            assert!(
+                !text.contains(FAILED_TURN_MARKER.trim()),
+                "only the flagged session may claim a failed turn (row {other})"
+            );
+        }
+    }
+
+    /// A failed turn inherited by a CHILD row (a background fork copies the
+    /// transcript) draws its own wording there too.
+    #[test]
+    fn render_list_marks_a_failed_turn_on_a_child_row() {
+        let mut app = lineage_board();
+        let ancestor = app
+            .sessions
+            .iter()
+            .position(|s| s.session_id == ANCESTOR_ID)
+            .expect("the ancestor is on the board");
+        app.sessions[ancestor].failure = Some(failed_turn(TURN_ERROR, None));
+        app.expand_selected();
+        let (width, height) = LINEAGE_BOARD_SIZE;
+        let buffer = drawn_list(&mut app, width, height);
+
+        let child = row_of(&buffer, width, height, &short_id(ANCESTOR_ID));
+        let text = row_text(&buffer, child, width);
+        assert!(
+            text.contains(CHILD_GUTTER.trim()),
+            "drawn as a child: {text:?}"
+        );
+        assert!(text.contains(FAILED_TURN_MARKER.trim()), "{text:?}");
+        assert!(!text.contains(FAILED_TASK_MARKER.trim()), "{text:?}");
+        assert_failure_marker_cells(&buffer, child, width, FAILED_TURN_MARKER);
+    }
+
+    /// The child fitting keeps and sizes the marker of the failure's own kind,
+    /// and drops it whole one column short.
+    #[test]
+    fn fit_child_markers_keeps_a_turn_failure_whole_or_drops_it() {
+        let turn = Some(FailureKind::Turn);
+        let cols = FAILED_TURN_MARKER.chars().count();
+        let kept = fit_child_markers(turn, false, false, 10 + cols, 10);
+        assert_eq!(kept.failed, turn);
+        assert_eq!(kept.width(), cols);
+        assert_eq!(
+            fit_child_markers(turn, false, false, 10 + cols - 1, 10).failed,
+            None,
+            "one column short: dropped whole, never clipped"
+        );
+    }
+
     /// A background fork copies its parent's transcript, so a CHILD row can
     /// carry an inherited failure until its own first prompt. The marker is a
     /// fact about that file, so it follows the session into the fold.
@@ -26899,7 +27103,7 @@ going until a third line | alice |\n\
             .iter()
             .position(|s| s.session_id == ANCESTOR_ID)
             .expect("the ancestor is on the board");
-        app.sessions[ancestor].failed_task = Some(failed_task(SHORT_FAILURE, None));
+        app.sessions[ancestor].failure = Some(failed_task(SHORT_FAILURE, None));
         app.expand_selected();
         let (width, height) = LINEAGE_BOARD_SIZE;
         let buffer = drawn_list(&mut app, width, height);
@@ -26934,7 +27138,7 @@ going until a third line | alice |\n\
             .iter()
             .position(|s| s.session_id == BG_ID)
             .expect("the downgraded fork is on the board");
-        app.sessions[fork].failed_task = Some(failed_task(SHORT_FAILURE, None));
+        app.sessions[fork].failure = Some(failed_task(SHORT_FAILURE, None));
         let (full_width, height) = LINEAGE_BOARD_SIZE;
 
         // The premise: with room, the fork's head row wears BOTH.
@@ -26976,7 +27180,7 @@ going until a third line | alice |\n\
             .iter()
             .position(|s| s.session_id == BG_ID)
             .expect("the fork is on the board");
-        app.sessions[fork].failed_task = Some(failed_task(SHORT_FAILURE, None));
+        app.sessions[fork].failure = Some(failed_task(SHORT_FAILURE, None));
         let (_, height) = LINEAGE_BOARD_SIZE;
         let width = LINEAGE_NARROW_WIDTH;
         let buffer = drawn_list(&mut app, width, height);
@@ -27015,7 +27219,7 @@ going until a third line | alice |\n\
             .iter()
             .position(|s| s.session_id == ANCESTOR_ID)
             .expect("the ancestor is on the board");
-        app.sessions[ancestor].failed_task = Some(failed_task(SHORT_FAILURE, None));
+        app.sessions[ancestor].failure = Some(failed_task(SHORT_FAILURE, None));
         app.expand_selected();
         let (full_width, height) = LINEAGE_BOARD_SIZE;
 
@@ -27064,7 +27268,7 @@ going until a third line | alice |\n\
             .iter()
             .position(|s| s.session_id == BG_ID)
             .expect("the downgraded fork is on the board");
-        app.sessions[fork].failed_task = Some(failed_task(SHORT_FAILURE, None));
+        app.sessions[fork].failure = Some(failed_task(SHORT_FAILURE, None));
         let (full_width, height) = LINEAGE_BOARD_SIZE;
 
         // The premise: with room, the fork's CHILD row wears BOTH.

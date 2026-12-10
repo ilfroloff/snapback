@@ -735,10 +735,12 @@ fn within_window(written: Option<SystemTime>, now: SystemTime) -> bool {
 /// unfinished unless a hand-back came before them.
 const FINAL_STOP_REASONS: [&str; 2] = ["end_turn", "stop_sequence"];
 
-/// Whether a subagent's own run has ENDED, and how: the verdict [`RunProgress`]
-/// folds out of its records, which the record ([`Subagent::ended`]) and the
-/// subagent view's render (`store::preview::RenderedPreview::run_ended`) carry
-/// alike to [`SubagentStatus::of`].
+/// Whether a run has ENDED, and how: the verdict [`RunProgress`] folds out of its
+/// records. A subagent's own run carries it through the record
+/// ([`Subagent::ended`]) and the subagent view's render
+/// (`store::preview::RenderedPreview::run_ended`) alike to
+/// [`SubagentStatus::of`]; `store::parse` folds a SESSION's own records to the
+/// same verdict for its failed-turn flag (`parse::TurnFold`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunVerdict {
     /// It has not ended: still going, or no turn read yet.
@@ -809,10 +811,11 @@ fn run_ended(tail: &[u8], cut: bool) -> RunVerdict {
 }
 
 /// A run judged one record at a time, in file order, by [`run_ended`]'s rule:
-/// the ONE fold of [`after_record`], which [`run_ended`] runs over a tail and the
+/// the ONE fold of [`after_record`], which [`run_ended`] runs over a tail, the
 /// subagent view's render (`store::preview::render_subagent`) over the whole
-/// transcript it streams, so the record and the view never judge the same
-/// records two ways. Starts as a run with no turn read. PURE.
+/// transcript it streams, and `store::parse` (`parse::TurnFold`) over a session's
+/// own non-sidechain records, so none of them judges the same records two ways.
+/// Starts as a run with no turn read. PURE.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RunProgress(RunState);
 

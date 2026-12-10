@@ -312,7 +312,7 @@ it. Follow this split when adding behavior:
   count into what the timestamp, badge and reserved markers leave, so the count
   drops first, ellipsized rather than dropped, and dropped only when not one
   column is left for the name) / `fit_child_markers` (which of a child row's
-  `[task failed]` / `[unbound]` / `[hidden]` fit, in that order, each dropped
+  `[task failed]` or `[turn failed]` / `[unbound]` / `[hidden]` fit, in that order, each dropped
   whole; a named fork's are decided before its name, an unnamed member's after
   its id and count) / `child_tail` (a child row's whole tail after the badge
   gap, the two rules above as ONE pure fn of the row's facts, so the row can
@@ -674,7 +674,7 @@ anything that must STAY visible is a **layout row, never a line prepended into
 the scrolled `Text`** — a prepended line is scrolled off for any transcript
 taller than the pane, which is the normal case. The preview's STICKY HEADER — the
 pinned row that names the turn at the top of the viewport, with a live agent's
-status and age after it, unless a failed background task outranks it (the
+status and age after it, unless a failure (a failed background task or turn) outranks it (the
 `has_banner` rule below) — is the instance:
 `view::preview_split(area, has_banner)` carves the pane's inner rect
 into a pinned banner row and the transcript beneath it, and returns the WHOLE
@@ -963,8 +963,8 @@ inner rect when there is no banner (so a banner-less pane's geometry is exactly
   never the reported-agent set**. It is true for EVERY selected session, because
   the row names the turn you are reading and every transcript has one. What the
   row SHOWS is a separate question with ONE precedence, resolved in
-  `render_preview`'s banner remap and nowhere else: a FAILED background task the
-  session still carries (`view::failed_task_banner_line` — claude's summary alone,
+  `render_preview`'s banner remap and nowhere else: a FAILURE the
+  session still carries, a background task's or its own turn's (`view::failure_banner_line` — claude's words alone,
   in `FAILED_TASK_COLOR`) > the turn marker at the top of the viewport, followed —
   for a LIVE agent only — by `HEADER_SEPARATOR` and `<status> · <age>` in the
   status's Cyan + BOLD (`view::marker_with_live_status`) > the reported status,
@@ -979,7 +979,8 @@ inner rect when there is no banner (so a banner-less pane's geometry is exactly
   finished record with a known age included. The marker leads, and the row is
   never wrapped, so a narrow pane cuts the age, then the status, before any of
   the marker. So the failure takes the sticky header's place — and
-  the live status's — on that session until the user writes into it, and the
+  the live status's — on that session until the failure clears (the user writes
+  into it for a task failure, any later turn for a turn failure), and the
   reported status alone is only the fallback for a transcript with no marker and
   no standing failure. The SUBAGENT VIEW takes none of that precedence but the
   marker: the row names the subagent's own turn at the top of the view, or stays
@@ -2255,9 +2256,12 @@ Tests are **inline** `#[cfg(test)] mod tests` at the bottom of each source file
   **failed-background-task pairs** under `-Users-me-project-epsilon` (`failed` vs
   `completed`; a quick reply vs an `sdk`-marked notification after the failure; a
   `turnOrigin: "sdk"` slash command vs a bare one; a `failed` notice with vs
-  without its `<summary>`, reusing the first pair's failed half) — each pair one
-  transcript whose halves differ only in their last record, and root-less so the
-  seven never fold into a false lineage — and four
+  without its `<summary>`, reusing the first pair's failed half) and one
+  **failed-turn pair** (`sess-turn-failed-1`: `system`/`api_error` retry records
+  and then the `isApiErrorMessage` record as the last one; `sess-turn-cleared-1`:
+  the same file plus a later typed prompt) — each pair one transcript whose
+  halves differ only in their last record, and root-less so the nine never fold
+  into a false lineage — and four
   record-level `origin` shapes, one session file each so a guard is asserted in
   isolation: a PEER hand-back (stem-shaped `from`, the `The report follows:`
   preamble, a uniformly indented report), a peer whose `from` is NOT a stem and

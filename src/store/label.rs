@@ -47,8 +47,9 @@ pub fn summary_text(record: &Value) -> Option<String> {
 /// the session's own.
 ///
 /// The store's one "not from a subagent" rule for a record, shared by the label
-/// pick below and by `parse`'s failed-background-task pass, so the two cannot
-/// disagree about whose turn a record is. It is the rule's SHARED home, not its
+/// pick below and by both of `parse`'s failure passes (the failed-background-task
+/// flag and `TurnFold`, the failed-turn flag), so none can disagree about whose
+/// turn a record is. It is the rule's SHARED home, not its
 /// ONLY one: `store::preview` still holds an inline copy of the same read for its
 /// user turns, and a change here must be mirrored there.
 ///
@@ -196,7 +197,7 @@ pub fn user_prompt_text(record: &Value) -> Option<String> {
         return None;
     }
     let content = record.get("message").and_then(|m| m.get("content"))?;
-    let text = user_content_text(content);
+    let text = content_text(content);
     let head = text.trim_start();
     if head.is_empty() || head.starts_with('<') {
         return None;
@@ -220,7 +221,7 @@ fn command_prompt(record: &Value) -> Option<(String, String)> {
     }
     let uuid = record.get("uuid").and_then(Value::as_str)?;
     let content = record.get("message").and_then(|m| m.get("content"))?;
-    let text = command::sole_command(&user_content_text(content))?;
+    let text = command::sole_command(&content_text(content))?;
     Some((uuid.to_string(), text))
 }
 
@@ -287,9 +288,9 @@ impl FirstPrompt {
     }
 }
 
-/// Join a user record's `message.content` into a single string (text blocks
-/// joined with a space).
-fn user_content_text(content: &Value) -> String {
+/// `pub(super)` because `parse`'s failed-turn banner quotes an error record's
+/// text through this same join, so the two never disagree on it.
+pub(super) fn content_text(content: &Value) -> String {
     match content {
         Value::String(s) => s.clone(),
         Value::Array(blocks) => blocks

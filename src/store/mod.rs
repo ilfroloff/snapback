@@ -274,14 +274,15 @@ pub struct Session {
     /// downgrade. They are facts about the BYTES, so the parse cache may carry
     /// them exactly as it carries every other parsed field.
     pub has_agent_setting: bool,
-    /// A background task this session launched that FAILED, and that the user
-    /// has not written into the session since (see
-    /// [`parse::ParsedFile::failed_task`]); `None` otherwise.
+    /// The failure the transcript ends on — a background task the session launched
+    /// that FAILED, or its own latest turn being an API error — and that nothing
+    /// has cleared since (see [`parse::ParsedFile::failure`], which owns the rules
+    /// and which kind wins when both stand); `None` otherwise.
     ///
     /// Read by ONE surface pair — the list row's marker and the preview banner in
     /// `tui::view` — and by nothing else: no key, no gate. A fact about the bytes,
     /// carried through the parse cache like every other parsed field.
-    pub failed_task: Option<FailedTask>,
+    pub failure: Option<Failure>,
     /// Each background task's latest notified status (see
     /// [`parse::ParsedFile::task_ledger`]).
     ///
@@ -298,16 +299,20 @@ pub struct Session {
     pub custom_title: Option<String>,
 }
 
-/// A background task's FAILED notice still standing on a [`Session`] — the
-/// derived form of [`parse::FailedTaskNotice`].
+pub use parse::FailureKind;
+
+/// A failure still standing on a [`Session`] — the derived form of
+/// [`parse::FailureNotice`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FailedTask {
-    /// claude's `<summary>` of the failure, VERBATIM — EMPTY when the notice
-    /// carried none, which still flags the session; the banner then quotes
-    /// nothing.
-    pub summary: String,
-    /// When the notice arrived, parsed from RFC 3339 exactly as
-    /// [`Session::timestamp`] is (`None` if absent or unparseable).
+pub struct Failure {
+    /// Which rule raised it; the row marker and the banner word it by this.
+    pub kind: FailureKind,
+    /// claude's words about the failure, VERBATIM — a task notice's `<summary>` or
+    /// an API-error record's text. EMPTY when there were none, which still flags
+    /// the session; the banner then quotes nothing.
+    pub text: String,
+    /// When the notice or the error record arrived, parsed from RFC 3339 exactly
+    /// as [`Session::timestamp`] is (`None` if absent or unparseable).
     pub timestamp: Option<OffsetDateTime>,
 }
 
@@ -341,8 +346,9 @@ impl Session {
                 &parsed.session_id,
             );
             let timestamp = parse_timestamp(parsed.timestamp_raw.as_deref());
-            let failed_task = parsed.failed_task.map(|notice| FailedTask {
-                summary: notice.summary,
+            let failure = parsed.failure.map(|notice| Failure {
+                kind: notice.kind,
+                text: notice.text,
                 timestamp: parse_timestamp(notice.timestamp_raw.as_deref()),
             });
 
@@ -362,7 +368,7 @@ impl Session {
                 background: parsed.background,
                 has_agent_name: parsed.has_agent_name,
                 has_agent_setting: parsed.has_agent_setting,
-                failed_task,
+                failure,
                 task_ledger: parsed.task_ledger,
                 custom_title: parsed.custom_title,
             }
@@ -646,8 +652,8 @@ mod tests {
             }),
             "a subagent meta or forked-skill file was discovered: {files:?}"
         );
-        // The twenty-three depth-2 `.jsonl` files, none of the nested subagent files.
-        assert_eq!(files.len(), 23, "unexpected discovered set: {files:?}");
+        // The twenty-five depth-2 `.jsonl` files, none of the nested subagent files.
+        assert_eq!(files.len(), 25, "unexpected discovered set: {files:?}");
     }
 
     #[test]
@@ -669,8 +675,8 @@ mod tests {
             !sessions.iter().any(|s| s.label.contains("Sidecar title")),
             "a sidecar file with no cwd was surfaced as a session"
         );
-        // Exactly twenty-two resumable sessions survive (23 discovered - 1 sidecar).
-        assert_eq!(sessions.len(), 22, "unexpected session count");
+        // Exactly twenty-four resumable sessions survive (25 discovered - 1 sidecar).
+        assert_eq!(sessions.len(), 24, "unexpected session count");
     }
 
     /// `sess-relocated-1` carries claude's `/cd` `relocated` record: the row is
@@ -781,12 +787,12 @@ mod tests {
         let completed = find(&sessions, "sess-task-completed-1");
 
         let task = failed
-            .failed_task
+            .failure
             .as_ref()
             .expect("a failed notice with no later prompt flags the session");
-        assert_eq!(task.summary, FIXTURE_FAILED_SUMMARY, "quoted word for word");
+        assert_eq!(task.text, FIXTURE_FAILED_SUMMARY, "quoted word for word");
         assert_eq!(
-            completed.failed_task, None,
+            completed.failure, None,
             "a completed notice raises nothing, whatever its summary says"
         );
     }
@@ -812,10 +818,7 @@ mod tests {
             "a later record must move the session's time past the notice's"
         );
         assert_eq!(
-            notified
-                .failed_task
-                .as_ref()
-                .and_then(|task| task.timestamp),
+            notified.failure.as_ref().and_then(|task| task.timestamp),
             fixture_time("2026-09-21T15:30:32.799Z"),
             "the failed task carries the NOTICE's own time, parsed from RFC 3339, \
              not the session's last activity"
@@ -833,15 +836,15 @@ mod tests {
         let notified = find(&sessions, "sess-task-notified-1");
 
         assert_eq!(
-            replied.failed_task, None,
+            replied.failure, None,
             "the user's quick reply is the user engaging, so the flag clears"
         );
-        let task = notified.failed_task.as_ref().expect(
+        let task = notified.failure.as_ref().expect(
             "a later notification is claude speaking, not the user, even when it \
              carries promptSource: sdk — and a completed notice clears nothing",
         );
         assert_eq!(
-            task.summary, FIXTURE_FAILED_SUMMARY,
+            task.text, FIXTURE_FAILED_SUMMARY,
             "the ORIGINAL failure still stands; the completed notice replaced nothing"
         );
     }
@@ -856,11 +859,11 @@ mod tests {
         let bare = find(&sessions, "sess-task-slash-bare-1");
 
         assert_eq!(
-            marked.failed_task, None,
+            marked.failure, None,
             "turnOrigin: sdk is a quick reply, so the flag clears"
         );
         assert_eq!(
-            bare.failed_task.as_ref().map(|task| task.summary.as_str()),
+            bare.failure.as_ref().map(|task| task.text.as_str()),
             Some(FIXTURE_FAILED_SUMMARY),
             "a slash command with no marker is not proof the user engaged"
         );
@@ -877,11 +880,11 @@ mod tests {
         let without = find(&sessions, "sess-task-failed-nosummary-1");
 
         let task = without
-            .failed_task
+            .failure
             .as_ref()
             .expect("the failed status alone raises the flag; a missing summary must not hide it");
-        assert_eq!(task.summary, "", "nothing to quote, so nothing is kept");
-        let with_time = with.failed_task.as_ref().and_then(|task| task.timestamp);
+        assert_eq!(task.text, "", "nothing to quote, so nothing is kept");
+        let with_time = with.failure.as_ref().and_then(|task| task.timestamp);
         assert!(with_time.is_some(), "the premise: pair 1's notice is dated");
         assert_eq!(
             task.timestamp, with_time,
@@ -889,9 +892,96 @@ mod tests {
         );
     }
 
+    /// A session whose transcript ends on an API error carries a TURN failure from
+    /// the load: claude's own words, the error record's own time (parsed, not the
+    /// session's later last activity), and the kind the row and banner word it by.
+    /// A later user prompt in the same file clears it. Built from records, through
+    /// discovery and the real parse.
+    #[test]
+    fn a_session_ending_on_an_api_error_carries_a_turn_failure() {
+        let root = unique_temp_dir("turn-failure");
+        let folder = root.join("-Users-me-project-alpha");
+        std::fs::create_dir_all(&folder).expect("create encoded-cwd dir");
+        let head = session_line("s-err", "go", "2026-12-08T10:00:00Z");
+        let error = r#"{"type":"assistant","cwd":"/Users/me/project-alpha","sessionId":"s-err","timestamp":"2026-12-08T10:28:35.686Z","isApiErrorMessage":true,"apiError":"connection_failed","message":{"model":"<synthetic>","stop_reason":"stop_sequence","content":[{"type":"text","text":"API Error: Can't reach the API server"}]}}"#;
+        let later = r#"{"type":"system","cwd":"/Users/me/project-alpha","sessionId":"s-err","timestamp":"2026-12-08T10:30:00Z"}"#;
+        std::fs::write(
+            folder.join("s-err.jsonl"),
+            [head.as_str(), error, later].join("\n"),
+        )
+        .expect("write");
+        let answered = session_line("s-ok", "continue", "2026-12-08T10:31:00Z");
+        std::fs::write(
+            folder.join("s-ok.jsonl"),
+            [
+                head.replace("s-err", "s-ok").as_str(),
+                error,
+                answered.as_str(),
+            ]
+            .join("\n"),
+        )
+        .expect("write");
+
+        let sessions = SessionStore::load_from(&root);
+        let flagged = find(&sessions, "s-err");
+        let failure = flagged.failure.as_ref().expect("the error stands");
+        assert_eq!(failure.kind, FailureKind::Turn);
+        assert_eq!(failure.text, "API Error: Can't reach the API server");
+        assert_eq!(
+            failure.timestamp,
+            Some(
+                OffsetDateTime::parse("2026-12-08T10:28:35.686Z", &Rfc3339)
+                    .expect("a valid test timestamp")
+            ),
+            "the ERROR record's time, not the later record's"
+        );
+        assert_ne!(failure.timestamp, flagged.timestamp);
+        assert_eq!(
+            find(&sessions, "s-ok").failure,
+            None,
+            "a later user turn clears it"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The fixture pair for the turn failure, differing ONLY in a typed prompt
+    /// after the error: `sess-turn-failed-1` ends on claude's `system`/`api_error`
+    /// retry records and then the `isApiErrorMessage` record, and carries the
+    /// error's own words and time; `sess-turn-cleared-1` is the same file plus a
+    /// later turn, which clears it.
+    #[test]
+    fn an_api_error_fixture_flags_the_session_and_a_later_turn_clears_it() {
+        let sessions = load();
+        let failed = find(&sessions, "sess-turn-failed-1");
+        let cleared = find(&sessions, "sess-turn-cleared-1");
+
+        let failure = failed
+            .failure
+            .as_ref()
+            .expect("a transcript ending on an API error flags the session");
+        assert_eq!(failure.kind, FailureKind::Turn);
+        assert_eq!(
+            failure.text,
+            "API Error: Can't reach the API server \u{2014} check your internet or DNS (ENOTFOUND)",
+            "quoted word for word"
+        );
+        assert_eq!(
+            failure.timestamp,
+            Some(
+                OffsetDateTime::parse("2026-12-08T10:28:35.686Z", &Rfc3339)
+                    .expect("a valid fixture timestamp")
+            ),
+            "the ERROR record's own time, not a retry record's"
+        );
+        assert_eq!(
+            cleared.failure, None,
+            "a later turn answers the error, so it no longer stands"
+        );
+    }
+
     /// The ledger reaches the `Session` from the parse: the fixture's `failed`
     /// notice reads failed there, a `completed` one does not, and a later quick
-    /// reply — which clears `failed_task` — clears nothing in the ledger.
+    /// reply — which clears `failure` — clears nothing in the ledger.
     #[test]
     fn the_task_ledger_reaches_the_session_from_the_parse() {
         let sessions = load();
@@ -910,24 +1000,22 @@ mod tests {
             "a completed notice is not"
         );
         let replied = find(&sessions, "sess-task-reply-1");
-        assert_eq!(
-            replied.failed_task, None,
-            "premise: the reply cleared the flag"
-        );
+        assert_eq!(replied.failure, None, "premise: the reply cleared the flag");
         assert!(
             replied.task_ledger.is_failed(task),
             "the user's reply clears the flag, not a fact about the task"
         );
     }
 
-    /// Nothing ELSE in the fixture store is flagged — the guard against a flag
-    /// that is really just always on.
+    /// Nothing ELSE in the fixture store is flagged — only a session with a
+    /// failed task notice or a latest turn that was an API error. The guard
+    /// against a flag that is really just always on.
     #[test]
-    fn no_session_without_a_failed_notice_is_flagged() {
+    fn no_session_without_a_failed_task_or_turn_is_flagged() {
         let sessions = load();
         let mut flagged: Vec<&str> = sessions
             .iter()
-            .filter(|s| s.failed_task.is_some())
+            .filter(|s| s.failure.is_some())
             .map(|s| s.session_id.as_str())
             .collect();
         flagged.sort_unstable();
@@ -937,7 +1025,8 @@ mod tests {
                 "sess-task-failed-1",
                 "sess-task-failed-nosummary-1",
                 "sess-task-notified-1",
-                "sess-task-slash-bare-1"
+                "sess-task-slash-bare-1",
+                "sess-turn-failed-1"
             ]
         );
     }
