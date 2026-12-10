@@ -23,6 +23,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
+use super::subagents::{RunProgress, RunVerdict};
 use super::tasks::{self, STATUS_FAILED, TAG_STATUS, TAG_SUMMARY};
 use super::{command, label};
 
@@ -229,18 +230,24 @@ pub struct ParsedFile {
     /// `"technical-brainstormer"` in a real store). This is the binding whose LOSS
     /// on a background fork is the anthropics/claude-code#80811 signature.
     pub has_agent_setting: bool,
-    /// The last `failed` background-task notice the user has NOT written into this
-    /// session since, or `None`.
+    /// The failure this session's transcript ENDS on, or `None`: one slot, two
+    /// [`FailureKind`]s, each decided by its own rule in the same pass
+    /// ([`FailureFlags`]).
     ///
-    /// Decided record by record in file order by [`task_signal`]: a `failed`
-    /// notice raises it (a later one REPLACES an earlier one), the user's next
-    /// prompt — typed or a quick reply — clears it, and every other record leaves
-    /// it alone. A fact about the BYTES like every other field here, so the parse
-    /// cache carries it unchanged.
-    pub failed_task: Option<FailedTaskNotice>,
+    /// A [`Task`](FailureKind::Task) failure is the last `failed` background-task
+    /// notice the user has NOT written into the session since ([`task_signal`]): a
+    /// `failed` notice raises it (a later one REPLACES an earlier one), the user's
+    /// next prompt — typed or a quick reply — clears it. A
+    /// [`Turn`](FailureKind::Turn) failure is the session's own latest turn being
+    /// an API error claude wrote in the model's place ([`RunProgress`], the fold
+    /// the subagent view uses): ANY later turn clears it. When both stand, the one
+    /// raised LATER in file order fills the slot; when one clears, the other shows
+    /// if it still stands. A fact about the BYTES like every other field here, so
+    /// the parse cache carries it unchanged.
+    pub failure: Option<FailureNotice>,
     /// Each task id's LATEST notified `<status>`, folded record by record in file
     /// order by [`tasks::scan_record`] in the same pass. Unlike
-    /// [`failed_task`](Self::failed_task) nothing the user writes clears it.
+    /// [`failure`](Self::failure) nothing the user writes clears it.
     pub task_ledger: tasks::TaskLedger,
     /// The `customTitle` of the LAST `custom-title` record in file order that
     /// carries a non-blank string, kept as written; `None` when there is none.
@@ -253,18 +260,32 @@ pub struct ParsedFile {
     pub custom_title: Option<String>,
 }
 
-/// A background task's `failed` notice, as the pass found it.
+/// Which of the two failures a [`FailureNotice`] reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailureKind {
+    /// A background task the session launched reported `failed`
+    /// ([`task_signal`]).
+    Task,
+    /// The session's own latest turn was an API error claude wrote in the
+    /// model's place ([`TurnFold`]).
+    Turn,
+}
+
+/// A failure notice, as the pass found it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FailedTaskNotice {
-    /// The notice's `<summary>`, VERBATIM: the tag's inner text, neither trimmed
-    /// nor rewritten, because the board quotes claude's words rather than
-    /// paraphrasing them.
+pub struct FailureNotice {
+    pub kind: FailureKind,
+    /// claude's own words, VERBATIM, because the board quotes them rather than
+    /// paraphrasing: a task notice's `<summary>` inner text, or an API-error
+    /// record's content text (`API Error: Can't reach the API server …`), neither
+    /// trimmed nor rewritten.
     ///
-    /// EMPTY when the notice carried no readable `<summary>` (absent, or never
-    /// closed) as well as when it carried an empty one: the two are the same fact
-    /// to the board — nothing to quote — so one representation serves both.
-    pub summary: String,
-    /// The notice record's own `timestamp`, unparsed RFC 3339 like
+    /// EMPTY when the record carried no readable text (a task notice with no
+    /// `<summary>`, an error record with no text block) as well as when it carried
+    /// an empty one: the two are the same fact to the board — nothing to quote — so
+    /// one representation serves both.
+    pub text: String,
+    /// The record's own `timestamp`, unparsed RFC 3339 like
     /// [`ParsedFile::timestamp_raw`] — parsing is derivation, and derivation
     /// happens above this module. `None` when the record carries none.
     pub timestamp_raw: Option<String>,
@@ -300,7 +321,7 @@ pub fn parse_file(path: &Path) -> FileVerdict<ParsedFile> {
     let mut background = false;
     let mut has_agent_name = false;
     let mut has_agent_setting = false;
-    let mut failed_task: Option<FailedTaskNotice> = None;
+    let mut failures = FailureFlags::default();
     let mut task_ledger = tasks::TaskLedger::default();
     let mut custom_title: Option<String> = None;
 
@@ -452,16 +473,11 @@ pub fn parse_file(path: &Path) -> FileVerdict<ParsedFile> {
             }
             _ => {}
         }
-        // The failed-background-task flag, decided in THIS pass and in FILE ORDER,
-        // which is what "later" means for both halves of the rule: a later failed
-        // notice replaces an earlier one, and the user's next prompt clears
-        // whatever is standing. The whole decision is the pure `task_signal`; this
-        // arm only applies it.
-        match task_signal(&record) {
-            TaskSignal::Failed(notice) => failed_task = Some(notice),
-            TaskSignal::UserTurn => failed_task = None,
-            TaskSignal::Neither => {}
-        }
+        // The failure slot's two flags, decided in THIS pass and in FILE ORDER,
+        // which is what "later" means for both halves of each rule and for which
+        // flag fills the slot. Each rule is a pure function of the records; this
+        // arm only applies them ([`FailureFlags::observe`]).
+        failures.observe(&record);
         // The same notices, kept per task id rather than as one standing flag.
         tasks::scan_record(&record, &mut task_ledger);
         // gitBranch + timestamp: last non-null (most-recent activity wins).
@@ -520,19 +536,19 @@ pub fn parse_file(path: &Path) -> FileVerdict<ParsedFile> {
         background,
         has_agent_name,
         has_agent_setting,
-        failed_task,
+        failure: failures.standing(),
         task_ledger,
         custom_title,
     })
 }
 
 /// What one record says about the failed-background-task flag
-/// ([`ParsedFile::failed_task`]).
+/// ([`FailureKind::Task`] in [`ParsedFile::failure`]).
 #[derive(Debug, PartialEq, Eq)]
 enum TaskSignal {
     /// A background task's `failed` notice: raise the flag, REPLACING any earlier
     /// notice.
-    Failed(FailedTaskNotice),
+    Failed(FailureNotice),
     /// The user wrote into this session — typed at the prompt or sent as a quick
     /// reply: clear the flag.
     UserTurn,
@@ -673,15 +689,117 @@ fn is_tool_result(record: &Value) -> bool {
 /// gives, so it still raises the flag and the banner simply quotes nothing.
 /// Dropping a failure whose status was read, over a missing account of it, would
 /// err toward a hidden failure — the one direction the flag refuses.
-fn failed_notice(record: &Value) -> Option<FailedTaskNotice> {
+fn failed_notice(record: &Value) -> Option<FailureNotice> {
     let body = tasks::notification_body(record)?;
     if tasks::tag_inner(body, TAG_STATUS)? != STATUS_FAILED {
         return None;
     }
-    Some(FailedTaskNotice {
-        summary: tasks::tag_inner(body, TAG_SUMMARY)
+    Some(FailureNotice {
+        kind: FailureKind::Task,
+        text: tasks::tag_inner(body, TAG_SUMMARY)
             .unwrap_or_default()
             .to_string(),
+        timestamp_raw: record
+            .get("timestamp")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+    })
+}
+
+/// The two flags behind [`ParsedFile::failure`], folded record by record in file
+/// order. Pure: it reads nothing but the records handed to it.
+#[derive(Default)]
+struct FailureFlags {
+    /// Records observed so far — the file-order clock a raise is stamped with.
+    seen: usize,
+    /// The standing task failure and the record number that raised it
+    /// ([`task_signal`]'s rule, unchanged).
+    task: Option<(usize, FailureNotice)>,
+    /// The turn rule's fold ([`TurnFold`]).
+    turn: TurnFold,
+}
+
+impl FailureFlags {
+    fn observe(&mut self, record: &Value) {
+        self.seen += 1;
+        match task_signal(record) {
+            TaskSignal::Failed(notice) => self.task = Some((self.seen, notice)),
+            TaskSignal::UserTurn => self.task = None,
+            TaskSignal::Neither => {}
+        }
+        self.turn.observe(self.seen, record);
+    }
+
+    /// What fills the slot: of the flags still standing, the one raised LATER in
+    /// file order. Neither flag's own raise or clear depends on the other, so a
+    /// flag that clears hands the slot to the one still standing, if any.
+    fn standing(self) -> Option<FailureNotice> {
+        match (self.task, self.turn.raised) {
+            (Some(task), Some(turn)) => Some(if turn.0 > task.0 { turn.1 } else { task.1 }),
+            (Some((_, notice)), None) | (None, Some((_, notice))) => Some(notice),
+            (None, None) => None,
+        }
+    }
+}
+
+/// The turn rule: the session's own latest turn was an API error.
+///
+/// The SAME per-record fold the subagent view judges a subagent's run by
+/// ([`RunProgress`] — claude writes a failed API call in the model's place as an
+/// assistant record flagged `isApiErrorMessage`, and the run's end is `Failed`
+/// until any later turn reopens it), run here over the session's OWN records:
+/// a subagent turn (`isSidechain`) is skipped, since it says nothing about this
+/// session. The call adds no reader of a subagent folder (AGENTS.md, SUBAGENT
+/// EXCLUSION BY DEPTH).
+#[derive(Default)]
+struct TurnFold {
+    run: RunProgress,
+    /// The API-error record that raised the standing failure, with its record
+    /// number; `None` while the run is not `Failed`. A record that leaves the run
+    /// `Failed` and is not itself the error (a `system` retry notice, an
+    /// `attachment`) is not a turn and leaves this as it was.
+    raised: Option<(usize, FailureNotice)>,
+}
+
+impl TurnFold {
+    fn observe(&mut self, at: usize, record: &Value) {
+        if label::is_sidechain(record) {
+            return;
+        }
+        self.run = self.run.after(record);
+        if self.run.ended() != RunVerdict::Failed {
+            self.raised = None;
+        } else if let Some(notice) = api_error_notice(record) {
+            self.raised = Some((at, notice));
+        }
+    }
+}
+
+/// The turn failure the assistant record `record` carries, or `None` for any
+/// other record. Asked ONLY of a record that left the run `Failed`
+/// ([`TurnFold::observe`]): the `isApiErrorMessage` flag was ruled on there, once,
+/// by `subagents::after_record`. The type check tells the error record itself
+/// from a later non-turn record (`system`, `attachment`) that leaves the run
+/// `Failed` and must not replace it.
+/// Observed (claude 2.1.337, 2026-12-08): `apiError` `connection_failed` with
+/// `API Error: Can't reach the API server …`, and the `Not logged in · Please
+/// run /login` and `Failed to authenticate: …` texts. `isNetworkDown` on the
+/// retry records is deliberately unread.
+///
+/// FAIL-SOFT, each direction argued in DOMAIN.md ("Failed turn"): a record with no
+/// readable text still raises, quoting nothing; a flag that is not the JSON `true`
+/// raises nothing.
+fn api_error_notice(record: &Value) -> Option<FailureNotice> {
+    if record.get("type").and_then(Value::as_str) != Some("assistant") {
+        return None;
+    }
+    Some(FailureNotice {
+        kind: FailureKind::Turn,
+        text: record
+            .get("message")
+            .and_then(|message| message.get("content"))
+            .map(label::content_text)
+            .unwrap_or_default(),
         timestamp_raw: record
             .get("timestamp")
             .and_then(Value::as_str)
@@ -1119,8 +1237,9 @@ mod tests {
         let summary = "  Agent \"Fix  the build\" failed: Agent stalled: no progress for 600s  ";
         assert_eq!(
             task_signal(&notification("failed", summary, "2026-09-21T15:30:32.799Z")),
-            TaskSignal::Failed(FailedTaskNotice {
-                summary: summary.to_string(),
+            TaskSignal::Failed(FailureNotice {
+                kind: FailureKind::Task,
+                text: summary.to_string(),
                 timestamp_raw: Some("2026-09-21T15:30:32.799Z".to_string()),
             })
         );
@@ -1164,8 +1283,9 @@ mod tests {
                  <status>failed</status>\n{summary_part}</task-notification>"
             )
         };
-        let expected = TaskSignal::Failed(FailedTaskNotice {
-            summary: String::new(),
+        let expected = TaskSignal::Failed(FailureNotice {
+            kind: FailureKind::Task,
+            text: String::new(),
             timestamp_raw: Some("2026-09-21T15:30:32.799Z".to_string()),
         });
         for summary_part in ["", "<summary>cut off\n", "<summary></summary>\n"] {
@@ -1392,19 +1512,19 @@ mod tests {
     }
 
     /// Run the real streaming pass over `records` and return its flag.
-    fn failed_task_after(tag: &str, records: &[Value]) -> Option<FailedTaskNotice> {
+    fn failure_after(tag: &str, records: &[Value]) -> Option<FailureNotice> {
         let lines = lines_of(records);
         let borrowed: Vec<&str> = lines.iter().map(String::as_str).collect();
         parse_lines(tag, &borrowed)
             .expect("a file with a cwd is a session")
-            .failed_task
+            .failure
     }
 
     /// "A later failed notice replaces an earlier one" — both the summary AND the
     /// timestamp come from the later notice.
     #[test]
     fn a_later_failed_notice_replaces_an_earlier_one() {
-        let flag = failed_task_after(
+        let flag = failure_after(
             "failed-twice",
             &[
                 notification(
@@ -1421,8 +1541,9 @@ mod tests {
         );
         assert_eq!(
             flag,
-            Some(FailedTaskNotice {
-                summary: "Agent \"second\" failed: 403".to_string(),
+            Some(FailureNotice {
+                kind: FailureKind::Task,
+                text: "Agent \"second\" failed: 403".to_string(),
                 timestamp_raw: Some("2026-09-21T16:00:00Z".to_string()),
             })
         );
@@ -1432,7 +1553,7 @@ mod tests {
     /// writing does (the rejected "clear on a later completion" rule).
     #[test]
     fn a_completed_notice_after_a_failure_leaves_it_standing() {
-        let flag = failed_task_after(
+        let flag = failure_after(
             "failed-then-completed",
             &[
                 notification(
@@ -1444,7 +1565,7 @@ mod tests {
             ],
         );
         assert_eq!(
-            flag.map(|notice| notice.summary),
+            flag.map(|notice| notice.text),
             Some("Agent \"a\" failed: stalled".to_string())
         );
     }
@@ -1457,30 +1578,375 @@ mod tests {
         let failed = |summary: &str| notification("failed", summary, "2026-09-21T15:00:00Z");
 
         assert_eq!(
-            failed_task_after("fail-then-prompt", &[failed("a"), typed.clone()]),
+            failure_after("fail-then-prompt", &[failed("a"), typed.clone()]),
             None,
             "the prompt clears the failure before it"
         );
         assert_eq!(
-            failed_task_after("prompt-then-fail", &[typed.clone(), failed("b")])
-                .map(|notice| notice.summary),
+            failure_after("prompt-then-fail", &[typed.clone(), failed("b")])
+                .map(|notice| notice.text),
             Some("b".to_string()),
             "a failure after the prompt stands"
         );
         assert_eq!(
-            failed_task_after(
+            failure_after(
                 "fail-prompt-fail",
                 &[failed("a"), typed.clone(), failed("c")]
             )
-            .map(|notice| notice.summary),
+            .map(|notice| notice.text),
             Some("c".to_string()),
             "and a later failure raises the flag again"
         );
         assert_eq!(
-            failed_task_after("no-notice", &[typed]),
+            failure_after("no-notice", &[typed]),
             None,
             "a transcript with no notice carries no flag"
         );
+    }
+
+    // --- the failed-turn flag (an API error as the latest turn) --------------
+
+    /// The text claude 2.1.337 wrote for a lost connection (2026-12-08).
+    const ERR_CONNECTION: &str =
+        "API Error: Can't reach the API server \u{2014} check your internet or DNS (ENOTFOUND)";
+    const ERR_LOGIN: &str = "Not logged in \u{b7} Please run /login";
+    /// The text of a rejected credential (`apiError: authentication_failed`).
+    const ERR_AUTH: &str = "Failed to authenticate: 401 invalid credentials";
+
+    /// The assistant record claude writes in the model's place when an API call
+    /// fails: `<synthetic>`, flagged `isApiErrorMessage`, `apiError` naming why.
+    fn api_error(text: &str, api_error: &str, ts: &str) -> Value {
+        serde_json::json!({
+            "type": "assistant", "cwd": "/repo", "sessionId": "s", "timestamp": ts,
+            "isSidechain": false, "isApiErrorMessage": true,
+            "apiError": api_error, "error": "server_error",
+            "message": {
+                "role": "assistant", "model": "<synthetic>",
+                "stop_reason": "stop_sequence",
+                "content": [{"type": "text", "text": text}]
+            }
+        })
+    }
+
+    fn connection_error(ts: &str) -> Value {
+        api_error(ERR_CONNECTION, "connection_failed", ts)
+    }
+
+    /// claude's `system`/`api_error` retry record, written before the error record.
+    /// Carries `isNetworkDown`, which nothing reads.
+    fn retry_record(ts: &str) -> Value {
+        serde_json::json!({
+            "type": "system", "subtype": "api_error", "level": "error",
+            "cwd": "/repo", "sessionId": "s", "timestamp": ts, "isSidechain": false,
+            "isNetworkDown": true, "retryAttempt": 1
+        })
+    }
+
+    /// A record of a type that is no turn, written after the error.
+    fn non_turn(kind: &str, ts: &str) -> Value {
+        serde_json::json!({
+            "type": kind, "cwd": "/repo", "sessionId": "s", "timestamp": ts,
+            "isSidechain": false
+        })
+    }
+
+    fn assistant_reply(text: &str, ts: &str) -> Value {
+        serde_json::json!({
+            "type": "assistant", "cwd": "/repo", "sessionId": "s", "timestamp": ts,
+            "isSidechain": false,
+            "message": {
+                "role": "assistant", "model": "claude-opus-5-5",
+                "stop_reason": "end_turn",
+                "content": [{"type": "text", "text": text}]
+            }
+        })
+    }
+
+    /// The typed prompt of the user, a turn of its own.
+    fn typed_prompt() -> Value {
+        user_record(serde_json::json!({"promptSource": "typed"}))
+    }
+
+    fn turn_failure(text: &str, ts: &str) -> Option<FailureNotice> {
+        Some(FailureNotice {
+            kind: FailureKind::Turn,
+            text: text.to_string(),
+            timestamp_raw: Some(ts.to_string()),
+        })
+    }
+
+    /// Each error text claude was seen to write raises the turn failure, quoted
+    /// exactly and dated by the ERROR record's own `timestamp`. Starts from the
+    /// records of a transcript, through the real pass.
+    #[test]
+    fn every_observed_api_error_text_raises_a_turn_failure() {
+        for (tag, text, why) in [
+            ("err-conn", ERR_CONNECTION, "connection_failed"),
+            ("err-login", ERR_LOGIN, "authentication_failed"),
+            ("err-auth", ERR_AUTH, "authentication_failed"),
+        ] {
+            let ts = "2026-12-08T10:28:35.686Z";
+            let flag = failure_after(
+                tag,
+                &[
+                    assistant_reply("working on it", "2026-12-08T10:00:00Z"),
+                    api_error(text, why, ts),
+                ],
+            );
+            assert_eq!(flag, turn_failure(text, ts), "{tag}");
+        }
+    }
+
+    /// The realistic sequence: retry records, the flagged assistant record, then
+    /// records that are no turn (`system`, `attachment`, `last-prompt`) which must
+    /// NOT clear it, and which must not move its time off the error record's.
+    #[test]
+    fn trailing_non_turn_records_leave_a_turn_failure_standing() {
+        let ts = "2026-12-08T10:28:35.686Z";
+        let flag = failure_after(
+            "realistic",
+            &[
+                assistant_reply("working on it", "2026-12-08T10:00:00Z"),
+                retry_record("2026-12-08T10:28:10Z"),
+                retry_record("2026-12-08T10:28:25Z"),
+                connection_error(ts),
+                non_turn("system", "2026-12-08T10:28:36Z"),
+                non_turn("attachment", "2026-12-08T10:28:37Z"),
+                non_turn("last-prompt", "2026-12-08T10:28:38Z"),
+            ],
+        );
+        assert_eq!(flag, turn_failure(ERR_CONNECTION, ts));
+        assert_eq!(
+            failure_after("retries-only", &[retry_record("2026-12-08T10:28:10Z")]),
+            None,
+            "a retry record alone is no failed turn"
+        );
+    }
+
+    /// The next turn clears it: the user's prompt (`continue`), or any later
+    /// assistant reply. A LATER error replaces an earlier one.
+    #[test]
+    fn the_next_turn_clears_a_turn_failure() {
+        let err = connection_error("2026-12-08T10:28:35Z");
+        assert_eq!(
+            failure_after("then-prompt", &[err.clone(), typed_prompt()]),
+            None,
+            "the user's next prompt clears it"
+        );
+        assert_eq!(
+            failure_after(
+                "then-reply",
+                &[err.clone(), assistant_reply("back", "2026-12-08T10:30:00Z")]
+            ),
+            None,
+            "a later assistant reply clears it"
+        );
+        assert_eq!(
+            failure_after(
+                "prompt-then-error",
+                &[err.clone(), typed_prompt(), api_error(ERR_LOGIN, "x", "t2")]
+            ),
+            turn_failure(ERR_LOGIN, "t2"),
+            "an error after the prompt stands again, and a later one replaces an earlier"
+        );
+        assert_eq!(
+            failure_after(
+                "two-errors",
+                &[err, api_error(ERR_AUTH, "authentication_failed", "t3")]
+            ),
+            turn_failure(ERR_AUTH, "t3"),
+        );
+    }
+
+    /// The accepted edge (seen once): after the error, a canned, UNFLAGGED
+    /// `<synthetic>` "No response requested." reply is a later turn, so it clears
+    /// the flag, while the same reply alone raises nothing. Pinned so the behavior
+    /// is chosen, not accidental.
+    #[test]
+    fn a_canned_synthetic_reply_after_the_error_is_a_later_turn_that_clears_it() {
+        let mut canned = assistant_reply("No response requested.", "2026-12-08T10:40:00Z");
+        canned["message"]["model"] = Value::from("<synthetic>");
+        canned["message"]["stop_reason"] = Value::from("stop_sequence");
+        assert_eq!(
+            failure_after(
+                "canned",
+                &[connection_error("2026-12-08T10:28:35Z"), canned.clone()]
+            ),
+            None
+        );
+        assert_eq!(
+            failure_after(
+                "canned-alone",
+                &[assistant_reply("working", "2026-12-08T10:00:00Z"), canned]
+            ),
+            None,
+            "an unflagged `<synthetic>` record raises nothing: the flag is the key"
+        );
+    }
+
+    /// A subagent turn (`isSidechain`) is skipped both ways: a flagged one raises
+    /// nothing, and a sidechain reply clears nothing.
+    #[test]
+    fn a_sidechain_turn_neither_raises_nor_clears_a_turn_failure() {
+        let mut sidechain_error = connection_error("2026-12-08T10:28:35Z");
+        sidechain_error["isSidechain"] = Value::Bool(true);
+        assert_eq!(
+            failure_after(
+                "sidechain-error",
+                &[
+                    assistant_reply("working", "2026-12-08T10:00:00Z"),
+                    sidechain_error
+                ]
+            ),
+            None
+        );
+
+        let mut sidechain_reply = assistant_reply("sub says hi", "2026-12-08T10:30:00Z");
+        sidechain_reply["isSidechain"] = Value::Bool(true);
+        let ts = "2026-12-08T10:28:35Z";
+        assert_eq!(
+            failure_after("sidechain-reply", &[connection_error(ts), sidechain_reply]),
+            turn_failure(ERR_CONNECTION, ts)
+        );
+    }
+
+    /// FAIL-SOFT: a flag that is not the boolean `true`, or a record that is not
+    /// an assistant one, raises nothing; an error record with no readable text
+    /// still raises, quoting nothing; a non-record line is skipped.
+    #[test]
+    fn a_malformed_error_record_never_raises_wrongly_or_panics() {
+        let ts = "2026-12-08T10:28:35Z";
+        for (tag, flag) in [
+            ("flag-string", Value::from("true")),
+            ("flag-number", Value::from(1)),
+            ("flag-null", Value::Null),
+            ("flag-false", Value::Bool(false)),
+        ] {
+            let mut record = connection_error(ts);
+            record["isApiErrorMessage"] = flag;
+            assert_eq!(failure_after(tag, &[record]), None, "{tag}");
+        }
+        let mut user_flagged = connection_error(ts);
+        user_flagged["type"] = Value::from("user");
+        assert_eq!(failure_after("user-flagged", &[user_flagged]), None);
+
+        let mut no_text = connection_error(ts);
+        no_text["message"]["content"] = Value::Null;
+        assert_eq!(failure_after("no-text", &[no_text]), turn_failure("", ts));
+        let mut string_text = connection_error(ts);
+        string_text["message"]["content"] = Value::from(ERR_LOGIN);
+        assert_eq!(
+            failure_after("string-text", &[string_text]),
+            turn_failure(ERR_LOGIN, ts)
+        );
+        let mut no_message = connection_error(ts);
+        no_message
+            .as_object_mut()
+            .expect("object")
+            .remove("message");
+        assert_eq!(
+            failure_after("no-message", &[no_message]),
+            turn_failure("", ts)
+        );
+        let mut no_ts = connection_error(ts);
+        no_ts.as_object_mut().expect("object").remove("timestamp");
+        assert_eq!(
+            failure_after("no-ts", &[no_ts]).map(|n| n.timestamp_raw),
+            Some(None)
+        );
+        let junk = parse_lines(
+            "junk",
+            &[
+                r#"{"type":"user","cwd":"/repo","sessionId":"s"}"#,
+                "not json {",
+                "[1,2]",
+                &connection_error(ts).to_string(),
+            ],
+        )
+        .expect("a session");
+        assert_eq!(junk.failure, turn_failure(ERR_CONNECTION, ts));
+    }
+
+    /// The two kinds keep their OWN rules in one pass, and the slot shows what is
+    /// standing. Every order a transcript can produce:
+    #[test]
+    fn the_slot_follows_what_stands_and_the_later_raise_wins() {
+        let task_ts = "2026-12-08T09:00:00Z";
+        let err_ts = "2026-12-08T10:28:35Z";
+        let task = || notification("failed", "Agent \"x\" failed: stalled", task_ts);
+        let task_notice = FailureNotice {
+            kind: FailureKind::Task,
+            text: "Agent \"x\" failed: stalled".to_string(),
+            timestamp_raw: Some(task_ts.to_string()),
+        };
+
+        assert_eq!(
+            failure_after("task-then-turn", &[task(), connection_error(err_ts)]),
+            turn_failure(ERR_CONNECTION, err_ts),
+            "both stand, the turn raised later: the turn fills the slot"
+        );
+        assert_eq!(
+            failure_after("turn-then-task", &[connection_error(err_ts), task()]),
+            Some(task_notice.clone()),
+            "the notice is itself a turn that reopens the run: only the task stands"
+        );
+        assert_eq!(
+            failure_after(
+                "turn-answered",
+                &[
+                    task(),
+                    connection_error(err_ts),
+                    assistant_reply("back", "2026-12-08T10:30:00Z")
+                ]
+            ),
+            Some(task_notice),
+            "the turn clears, the task still stands and shows"
+        );
+        assert_eq!(
+            failure_after(
+                "task-cleared-turn-stands",
+                &[task(), typed_prompt(), connection_error(err_ts)]
+            ),
+            turn_failure(ERR_CONNECTION, err_ts),
+            "the prompt cleared the task before the error raised the turn"
+        );
+        assert_eq!(
+            failure_after(
+                "both-cleared",
+                &[task(), connection_error(err_ts), typed_prompt()]
+            ),
+            None
+        );
+    }
+
+    /// The precedence rule itself, over both flags standing in either order. A
+    /// task notice is a user record that reopens the run, so a task raised AFTER
+    /// the turn can never stand beside it in a real transcript; the rule is still
+    /// "the later raise", and this pins it where the pass cannot reach.
+    #[test]
+    fn the_later_raised_failure_fills_the_slot() {
+        let notice = |kind, text: &str| FailureNotice {
+            kind,
+            text: text.to_string(),
+            timestamp_raw: None,
+        };
+        let flags = |task_at: usize, turn_at: usize| FailureFlags {
+            seen: 9,
+            task: Some((task_at, notice(FailureKind::Task, "task"))),
+            turn: TurnFold {
+                run: RunProgress::default(),
+                raised: Some((turn_at, notice(FailureKind::Turn, "turn"))),
+            },
+        };
+        assert_eq!(
+            flags(3, 5).standing().map(|n| n.kind),
+            Some(FailureKind::Turn)
+        );
+        assert_eq!(
+            flags(5, 3).standing().map(|n| n.kind),
+            Some(FailureKind::Task)
+        );
+        assert_eq!(FailureFlags::default().standing(), None);
     }
 
     #[test]
@@ -1992,10 +2458,7 @@ mod tests {
         let lines = lines_of(&records);
         let borrowed: Vec<&str> = lines.iter().map(String::as_str).collect();
         let parsed = parse_lines("ledger", &borrowed).expect("a file with a cwd is a session");
-        assert!(
-            parsed.failed_task.is_none(),
-            "the user's turn clears the flag"
-        );
+        assert!(parsed.failure.is_none(), "the user's turn clears the flag");
         assert!(parsed.task_ledger.is_failed("af4404196ddbcd945"));
         assert_eq!(
             parsed.task_ledger.status_of("other"),

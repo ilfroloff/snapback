@@ -1873,8 +1873,8 @@ const DELEGATION_VIEW_AFFORDANCE: &str = "(click to view)";
 /// affordance: `· failed`, in [`FAILED_COLOR`].
 const DELEGATION_FAILED: &str = "failed";
 
-/// The color that says "this failed": a failed background task's row marker and
-/// banner, the session title's `N failed`, the subagent view title's `failed` and
+/// The color that says "this failed": a failed background task's or failed turn's
+/// row marker and banner, the session title's `N failed`, the subagent view title's `failed` and
 /// a delegation line's `· failed` alike, so every surface reads as one fact.
 ///
 /// `Red`: the board's one accent for "this wants you". A NAMED ANSI color, never

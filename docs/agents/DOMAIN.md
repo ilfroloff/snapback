@@ -389,7 +389,7 @@ never fatal:
 | `relocated` → `relocatedCwd` | on `type:"relocated"`, string (fail-soft: missing, blank, non-string, or on any other record type ⇒ ignored; a blank one never displaces an earlier valid one) | the move marker claude writes for its own `/cd` ([CLAUDE_CLI.md](CLAUDE_CLI.md#cd-moving-a-session-to-another-folder)) and for the `Ctrl-X w` move's `set_cwd` ([CLAUDE_CLI.md](CLAUDE_CLI.md#set_cwd-moving-a-session-without-leaving-the-board)): it overrides the head `cwd`, so the row is homed, scoped, grouped, resumed and quick-replied in the folder the session moved to |
 | `sessionId` | first non-null (else file stem) | stable id, resume target, reported-agent join key |
 | `gitBranch` | the last non-null one on a record whose own `cwd` is the session's authoritative folder (the `relocatedCwd` override included); when that folder saw none, the last non-null anywhere in the file (`None` ⇒ `(detached)`) | branch grouping level. A turn run in another folder (a worktree entered mid-session, a `cd`) is another folder's branch and does not move the row |
-| `timestamp` | last non-null, RFC 3339 | sort + display (per-message too, in preview; a [failed notice](#failed-background-task-storeparse)'s own, on the banner) |
+| `timestamp` | last non-null, RFC 3339 | sort + display (per-message too, in preview; a [failure notice](#failed-background-task-and-failed-turn-storeparse)'s own — or the error record's — on the banner) |
 | `type` | `"summary"` / `"user"` / `"assistant"` / `"agent-setting"` / `"agent-name"` / `"custom-title"` | label, preview, content index, [turn count](#turn-count-storeparse) |
 | `customTitle` | on `type:"custom-title"`, string (fail-soft: absent, null, non-string or blank ⇒ the record names nothing); the **LAST** such record in file order wins, because claude re-appends its metadata rather than rewriting it (a `--name`d `claude -p` fork wrote it twice at 2.1.291), so a later record — a rename's included — is the current name, and a malformed one leaves the earlier name standing | `Session::custom_title`: whether a member is a [fork snapback named](#named-forks-the-fork-name-prefix), which picks the lineage head and labels the fork's child row. Never the row label itself |
 | `attachment.type` = `skill_listing` | deliberately NOT read | nothing: it is the MODEL's skill list, which names skills claude's own `/` menu hides and refuses when typed, omits ones it offers, and carries no flag to tell them apart ([CLAUDE_CLI.md](CLAUDE_CLI.md#the-initialize-control-handshake-compose-pick-list)), so the [pick list](#compose-pick-list)'s `/` lists claude's catalog alone |
@@ -398,13 +398,13 @@ never fatal:
 | `agentSetting` | on `type:"agent-setting"`, string (fail-soft) | the [bound agent](#bound-agent-storepreview) handle on preview turns (interactive bind — authoritative); read **positionally**, never hoisted |
 | `agentName` | on `type:"agent-name"`, string (fail-soft) | the background job's name; a **fallback** bound-agent source for the preview handle, trusted ONLY when it names a known agent (the field also carries free-form titles) — see [bound agent](#bound-agent-storepreview) |
 | `sessionKind` | **top-level on ordinary records**, string (fail-soft); only observed value `"bg"` | marks the transcript a **background** job — one half of the [lost agent binding](#lost-agent-binding-storelineage) badge. See [`sessionKind`](#sessionkind) |
-| `message.content` | string **or** typed-block array | user prompt, preview body, content index |
+| `message.content` | string **or** typed-block array | user prompt, preview body, content index, and an API-error record's text, which the [failed-turn banner](#failed-background-task-and-failed-turn-storeparse) quotes |
 | `message.model` | per `assistant` record, string (fail-soft) | the [answering model](#answering-model-storepreview) label on preview turns; read **positionally**, never hoisted — save ONE file-level reading, the newest non-`isMeta` answer, which is [the model a `-r` launch restores](#the-model-a--r-launch-restores-last_model) and a quick reply's default |
 | `perTurnEffort`, then `effort` | TOP-LEVEL (siblings of `message`), per `assistant` record, string (fail-soft) | the [effort level](#effort-level-record_effort) on preview turns; read **positionally**, never hoisted |
 | `origin` | on `type:"user"`, object (fail-soft) | WHO the turn came from, when it was not the person at the keyboard. `kind` is `"peer"`, `"human"` or `"task-notification"`; only a `"peer"` record ever carries `from` (the sending agent) and `body` (its message). A peer record with a NON-EMPTY `body` renders as the preview's collapsible **peer node** and `from` is that node's fold key — see [Peer message node](#peer-message-node-storepreview) |
-| `origin.kind` | on `type:"user"`: `origin` is an object with a string `kind` (fail-soft — see the flag); observed `"human"`, `"task-notification"`, `"peer"`, and very often **absent** | who wrote the record. Ruled on **first** by the [failed-task flag](#failed-background-task-storeparse): `"task-notification"` is a notice, and only an absent `origin` or `"human"` can clear |
-| `isSidechain` | bool (`label::is_sidechain`; non-bool ⇒ `false`) | skip sub-agent turns when picking a label/preview — except that the preview checks the [peer node](#peer-message-node-storepreview) gate FIRST, so a peer record with a body still renders even on a sidechain turn, and a subagent's OWN transcript, drawn in the [subagent view](#delegation-line-and-subagent-view-storepreview), keeps them (every turn there is one); a sub-agent turn neither raises nor clears the [failed-task flag](#failed-background-task-storeparse) |
-| `isApiErrorMessage` | TOP-LEVEL on an `assistant` record, bool (fail-soft: only the JSON `true` counts; any other value, or none, is no failure) | the [subagent record](#subagent-record-and-running-list-storesubagents)'s run-ended rule, in a subagent transcript only: the API error claude writes in the model's place when the call fails ends the run FAILED. Never `message.model`'s `<synthetic>`, which marks claude's other injected records too |
+| `origin.kind` | on `type:"user"`: `origin` is an object with a string `kind` (fail-soft — see the flag); observed `"human"`, `"task-notification"`, `"peer"`, and very often **absent** | who wrote the record. Ruled on **first** by the [failed-task flag](#failed-background-task-and-failed-turn-storeparse): `"task-notification"` is a notice, and only an absent `origin` or `"human"` can clear |
+| `isSidechain` | bool (`label::is_sidechain`; non-bool ⇒ `false`) | skip sub-agent turns when picking a label/preview — except that the preview checks the [peer node](#peer-message-node-storepreview) gate FIRST, so a peer record with a body still renders even on a sidechain turn, and a subagent's OWN transcript, drawn in the [subagent view](#delegation-line-and-subagent-view-storepreview), keeps them (every turn there is one); a sub-agent turn neither raises nor clears the [failed-task or failed-turn flag](#failed-background-task-and-failed-turn-storeparse) |
+| `isApiErrorMessage` | TOP-LEVEL on an `assistant` record, bool (fail-soft: only the JSON `true` counts; any other value, or none, is no failure) | the run-ended rule (`subagents::RunProgress`), over a subagent transcript for the [subagent record](#subagent-record-and-running-list-storesubagents) and the subagent view, and over a session's own records for the [failed-turn flag](#failed-background-task-and-failed-turn-storeparse): the API error claude writes in the model's place when the call fails ends the run FAILED. Never `message.model`'s `<synthetic>`, which marks claude's other injected records too |
 | `id` on a `tool_use` block in `message.content` | string (fail-soft: absent or non-string ⇒ no join) | the preview's [delegation line](#delegation-line-and-subagent-view-storepreview): the launch whose `id` equals a subagent meta's `toolUseId`. The block's `name` is NEVER read for the join, only for the plain `[tool_use: <name>]` marker a miss keeps |
 | `promptSource` | on `type:"user"`, string (fail-soft); observed `typed`, `sdk`, `system`, `queued` | `typed` / `sdk` mark the USER writing — clears the flag, but is **never read before `origin`** (51 of 169 notices say `sdk` too) |
 | `turnOrigin` | on `type:"user"`, string (fail-soft); observed `human`, `sdk`, `peer`, `task_notification` | `human` / `sdk` mark the user writing — the ONLY marker a quick-reply slash command carries, [from Claude Code 2.1.278 on](#why-turnorigin-counts) |
@@ -1104,7 +1104,7 @@ A gathered member draws as an indented **child row** carrying only what can
 DIFFER from its head: its own timestamp, its badge, the first 8 chars of its
 `session_id` (a [named fork](#named-forks-the-fork-name-prefix) draws its name
 there instead, below), its [turn count](#turn-count-storeparse), and any marker that is a
-fact about that one session (`[task failed]`, `[unbound]`, `[hidden]`, and the
+fact about that one session (`[task failed]` or `[turn failed]`, `[unbound]`, `[hidden]`, and the
 `moving…` badge while that member's
 [`Ctrl-X w` move](#move-to-another-worktree-ctrl-x-w-srcclaude_movers) is in
 flight). The count is the field that tells the members' WORK apart. A lineage's members share a
@@ -1120,7 +1120,7 @@ map](#why-the-gate-does-not-read-the---all-map)). A
 the parent row draws its label — since the name says what each fork was FOR; its
 id stays one `Ctrl-X y` away. Every other member, a background copy or an older
 fork, keeps the id. The name is fitted BEFORE the turn count
-(`view::fit_child_name`), and the row's markers (`[task failed]`, `[unbound]`,
+(`view::fit_child_name`), and the row's markers (`[task failed]`/`[turn failed]`, `[unbound]`,
 `[hidden]`) are reserved before either (`view::fit_child_markers`, the
 marker-first rule a head row's `fit_label` keeps), so a narrowing pane drops the
 count first (after a `needs input` row's `waitingFor` reason, which gives way
@@ -1367,29 +1367,46 @@ would rescan the store per row and make the board O(n²).
 The row draws it as `[unbound]` — see the row markers in
 [GUIDE.md](../GUIDE.md).
 
-### Failed background task (`store::parse`)
+### Failed background task and failed turn (`store::parse`)
+
+`Session::failure` is ONE slot (`store::Failure`: a `FailureKind`, claude's own
+text, a time) holding one of two failures, each decided by its own rule in the
+same `parse_file` pass. The two are worded apart on the two surfaces that show the
+slot and fit the same:
+
+| `FailureKind` | Row marker | Banner sentence | Quoted text |
+| --- | --- | --- | --- |
+| `Task` | `[task failed]` (`view::FAILED_TASK_MARKER`) | `background task failed at <when>: <summary>` | the notice's `<summary>` |
+| `Turn` | `[turn failed]` (`view::FAILED_TURN_MARKER`) | `turn failed at <when>: <text>` | the error record's content text |
+
+`<when>` is the notice's, or the error record's own, `timestamp`. When both
+stand, the one raised LATER in file order fills the slot; when one clears, the
+other shows if it still stands ([the precedence](#when-both-failures-stand)).
+
+#### Failed background task
 
 When a background task a session launched — an agent, or a background shell
 command — fails, claude delivers a `failed` **task notification** into that
-session's transcript and nothing on the board says so. `Session::failed_task`
+session's transcript and nothing on the board says so. A `Task` failure
 carries that failure from the moment it arrives until the user next WRITES into
 the session, typed or as a quick reply. Two surfaces show it: the row's
 `[task failed]` marker (`view::FAILED_TASK_MARKER`, outside the agent badge) and a
 banner sentence on the pinned preview row quoting claude's summary unchanged
-(`background task failed at <when>: <summary>`, `view::failed_task_banner`). That
+(`background task failed at <when>: <summary>`, `view::failure_banner`). That
 sentence OUTRANKS everything else the pinned row can show — failure > the turn
 marker at the top of the viewport (followed, for a LIVE agent — its record
 carries a `pid` — whose [age](#reported-agents-srcagentsrs) is known, by
 `<status> · <age>`) > the
 reported-agent status (with its age when known) > a blank row — so it stands on
 the row ALONE, with no marker, status or age beside it, and the sticky turn header
-gives way on that session until the user writes into it; the row's reservation,
+gives way on that session until the failure clears (a `Task` failure when the user
+writes into the session, a `Turn` failure on any later turn); the row's reservation,
 and so the preview's
 geometry and click hit-test, do not change
 ([PATTERNS.md](PATTERNS.md#5-selection-and-scroll-survive-reloads), the
 `has_banner` rule). With nothing to
 quote — no summary, or one of only whitespace and control characters
-(`view::quotable_summary`) — the sentence stops at `background task failed at
+(`view::quotable_text`) — the sentence stops at `background task failed at
 <when>`, never at a dangling colon. It is a **marker
 only** — no key, no gate, and never the status line, since it is true over an
 interval ([PATTERNS.md](PATTERNS.md#11-status-line-ownership)).
@@ -1494,7 +1511,7 @@ each with claude's summary intact. A snapshot, not a contract.
 
 #### Where it is computed
 
-In the parse pass, into `ParsedFile::failed_task` and then `Session::failed_task`
+In the parse pass, into `ParsedFile::failure` and then `Session::failure`
 (the timestamp parsed on the way, like `Session::timestamp`). The same notices
 also feed `store::tasks`' ledger (`Session::task_ledger`), through the same
 `tasks::is_task_notification` and `tasks::tag_inner`, for the
@@ -1502,6 +1519,89 @@ also feed `store::tasks`' ledger (`Session::task_ledger`), through the same
 the BYTES, so the [parse cache](#incremental-reload-storesessionstore) carries it
 unchanged. No `App` state is derived from it: the row reads its own session's
 field, and the banner reads the selected session's.
+
+#### Failed turn
+
+During a network outage (2026-12-08, claude 2.1.337) claude wrote, into each
+affected session's own transcript, `system`/`api_error` retry records and then an
+`assistant` record flagged `isApiErrorMessage: true` (`message.model:
+"<synthetic>"`, `apiError` such as `connection_failed` or
+`authentication_failed`, the text `API Error: Can't reach the API server …`,
+`Not logged in · Please run /login` or `Failed to authenticate: …`), while the
+background agent stayed alive and `claude agents --json` reported it `blocked`/
+`idle`: the board showed `needs input`, the same as a clean finish. A `Turn`
+failure says the session's own latest turn was that error. It reads the retry
+record's `isNetworkDown` NOWHERE, and touches no `AgentActivity` bucket, badge or
+gate.
+
+Decided by `parse::TurnFold` in the same pass: the SAME per-record fold the subagent
+view judges a subagent's run by, `subagents::RunProgress` (the `isApiErrorMessage`
+rule and its [measurement](#subagent-record-and-running-list-storesubagents) live
+there), run over the session's own records. The fold reads no file, only the
+records `parse_file` already holds, so the call is not a second reader of a
+subagent folder (AGENTS.md, SUBAGENT EXCLUSION BY DEPTH, owns that rule). A record
+with `isSidechain: true` is skipped, both ways. The record that leaves the run
+`Failed` supplies the notice: its content text exactly as written (a string, or
+its `text` blocks joined with a space; empty when none) and its own `timestamp`.
+
+| Record | Effect |
+| --- | --- |
+| assistant record flagged `isApiErrorMessage: true` (boolean `true` only), no `tool_use`, and not text after a `SubagentHandback` call (`RunProgress` keeps that run ended as it was) | **Set** (a later one replaces an earlier one) |
+| any later turn: a `user` record, an assistant reply, an unflagged `<synthetic>` one | **Clear** |
+| `system`, `attachment`, `last-prompt` and every other type | nothing |
+
+It clears on ANY later turn, which is looser than the task rule (only the user's
+prompt). Accepted consequences: a session that ended on an error in the past
+shows the marker as soon as it is read (3 of 2,112 sessions on 2026-12-08, the
+earliest 2026-09-30); a task notification arriving after the error is a `user`
+record, so it reopens the run and clears the flag even though the failed work never
+resumed (nothing is wrongly flagged); and a background fork copies the transcript,
+so it inherits the flag until its own first turn, as it does a `Task` failure.
+
+**Fail-soft, and which way each path errs.** An `isApiErrorMessage` that is not
+the JSON `true` (a string, a number, `null`, `false`) raises nothing: the field is
+undocumented, so the record falls to the ordinary rules and reads as the final reply
+its `stop_sequence` makes it. That errs toward a MISSED marker, the row as it
+looked before the flag existed, rather than toward a `[turn failed]` raised on a value
+that is not claude's marker. An error record with no readable text (no `content`,
+or no `text` block) still raises, quoting nothing: the flag alone decides and the
+text is only the words the banner quotes, so dropping a failure whose flag was read
+over a missing account of it would err toward a HIDDEN failure, the direction the
+task flag refuses too (`parse::failed_notice`). The same holds for a missing or
+unparseable `timestamp`: the error still raises, and the banner only loses its
+`at <when>` (`view::failure_banner`); which failure fills the slot is decided by
+record order, never by time.
+
+A line that is not valid JSON never reaches the fold, and a record whose `type` is
+missing or not a string is no turn (the fallthrough arm of `subagents::after_record`),
+so neither can clear a standing failure: toward a LEFTOVER marker, never a hidden
+failure, as on the task flag's clear side.
+
+**`isSidechain`, read fail-OPEN, errs BOTH ways here.** `TurnFold::observe` skips a
+record only when `label::is_sidechain` says `true`, and that reads a null or non-bool
+value (`"true"`) as the session's own turn. So a record malformed there is folded
+like any other: an error record RAISES `[turn failed]` even when a subagent wrote it,
+a marker the session did not earn, and a `user` or `assistant` record CLEARS a
+standing failure even when a subagent wrote it, hiding one that does stand (a
+`system`, `attachment` or other non-turn record clears nothing either way). The
+reason is the one the failed task's `isSidechain` exception gives, and the read is
+the same shared `label::is_sidechain` (see that
+[Fail-soft list](#failed-background-task-and-failed-turn-storeparse)): the real
+store never writes a non-bool. Measured over 2,131 depth-2 transcripts on
+2026-12-08, all 334,562 `isSidechain` values were `false`, those of the 55
+`isApiErrorMessage: true` records included. A snapshot, not a contract.
+
+#### When both failures stand
+
+The two keep their own raise and clear rules, decided independently
+(`parse::FailureFlags`); neither's rule depends on the other. The slot shows the
+one raised LATER in file order, by record number, and the other when the first
+clears. A task notice is itself a `user` record, so it reopens the run: a task
+raised AFTER a turn failure can never stand beside it in a real transcript, and
+the rule's later-wins branch for that order is pinned only by a unit test over
+`FailureFlags` directly. The reachable pairs: a `Task` failure then a `Turn`
+failure shows the turn; the turn answered shows the task again; a user's prompt
+clears the task, and an error after it shows the turn alone.
 
 ### Turn count (`store::parse`)
 
@@ -1600,7 +1700,7 @@ step that branches on it:
   the list row the reason is the FIRST thing to give way: it takes only the
   columns nothing else the row draws needs (`view::fit_waiting_reason`), which is
   the label's first ten (a fork's name's, on a named child row) and every marker
-  and field after the badge — `(+N)`, `[task failed]`, `[unbound]`, `[hidden]`, a
+  and field after the badge — `(+N)`, `[task failed]`/`[turn failed]`, `[unbound]`, `[hidden]`, a
   child's id and turn count — each decided against the row WITHOUT the reason
   (`view::fill_reason_slot` runs last, `view::child_tail` for a child row). It is
   cut, then dropped, before any of them gives way. The value is shown as claude
@@ -1655,8 +1755,8 @@ step that branches on it:
   `state` `blocked` 85, `stopped` 81, `done` 19 and `failed` 1, so an age alone
   put a status beside the turn of nearly every finished or parked session. A
   transcript with no marker falls back to the status, with its age when known,
-  live or not. A standing failed task outranks all of it
-  ([failed background task](#failed-background-task-storeparse)).
+  live or not. A standing failure (either kind) outranks all of it
+  ([failed task or turn](#failed-background-task-and-failed-turn-storeparse)).
 
 `name` is still on the wire (69/83 background and 3/3 interactive records in the
 2.1.278 bare probe) but is no longer parsed: `ReportedAgent` dropped it because
@@ -1976,7 +2076,7 @@ pulsing alarm, which the design avoids because nearly every active agent is
 The **Row reads** column is one phrase with two consumers: `classify` feeds a
 single `agents::qualifier_copy`, so the preview banner's status — the fallback for
 a transcript with no marker at all and no
-[failed task](#failed-background-task-storeparse) standing, and the suffix a LIVE
+[failure](#failed-background-task-and-failed-turn-storeparse) standing, and the suffix a LIVE
 agent's pinned turn marker carries (`friendly_status`, kind label fused in) — and
 the board
 **list row** speak the SAME translated copy — the row no longer prints the raw
@@ -2550,7 +2650,7 @@ apart from `App::preview_cache`, so `last_model`, `last_effort` and the reply bo
 never come from it. The pane's title names the subagent (` subagent @<agentType> `,
 then, once the record lists it, how it stands and its `k/n` place in
 [launch order](#subagent-record-and-running-list-storesubagents));
-its pinned row shows nothing of the session's — no failed task, no live status,
+its pinned row shows nothing of the session's — no failure, no live status,
 no reported-status fallback; the session's in-flight reply tail stays off it; and
 the board query puts no marks on it, since the content index never held its text (the [find bar](#find-bar-ctrl-f) does mark it). Opening a
 reply or fork box leaves it, and so does ANY change of the selected session
@@ -2645,7 +2745,8 @@ The read is stat-first, and only that session's `subagents/` dir is read:
 **A run has ENDED** (`run_ended`, pure, over the tail; its first line skipped
 when the read starts mid-file, a line that is not JSON skipped — the ONE fold
 `subagents::RunProgress` over `after_record`, which the subagent view's render
-runs too, below) when its last
+runs too, below, and `store::parse` runs over a session's own records for the
+[failed-turn flag](#failed-background-task-and-failed-turn-storeparse)) when its last
 turn is an assistant `tool_use` of `SubagentHandback` (the `tool_result`
 answering it is not a turn), a FINAL REPLY — an assistant record holding text
 and no `tool_use`, whose `message.stop_reason` is `end_turn` or `stop_sequence`
@@ -2816,7 +2917,7 @@ set, and the next miss re-renders: that is a re-read of the SESSION's
 transcript on the UI thread (the cache-miss render's cost,
 [PATTERNS.md §6](PATTERNS.md#6-off-ui-thread-for-anything-that-can-block)),
 and, with the view up, of the viewed subagent's. An unchanged set, a
-re-selection included, keeps them. The board row keeps `[task failed]` and its until-you-write rule;
+re-selection included, keeps them. The board row keeps `[task failed]` and its until-you-write rule (a `[turn failed]` its own until-a-later-turn rule);
 `stopped` and `killed` subagents are not shown.
 
 **The title's `ended` is the render's.** The record reads a tail only while the
@@ -3015,7 +3116,7 @@ The value is trimmed of surrounding whitespace, as `model_label` and
 mapped to a word, or suffixed. It is positional for the same reason the model is —
 it sits on the record being rendered, so it needs no streaming state — and the
 pinned row shows it because that row IS the marker line (whenever no
-[failed task](#failed-background-task-storeparse) outranks it). Two surfaces never show
+[failure](#failed-background-task-and-failed-turn-storeparse) outranks it). Two surfaces never show
 an effort: a `▶ you` turn, because no `user` record carries either key (the marker
 builder is shared, so this is the data's absence, not a special case); and the
 quick-reply status, which names models only (`status_for_send`).

@@ -300,14 +300,16 @@ no marker, so inside an opened one the pinned row names the turn above it. While
 the preview shows a subagent's transcript, switched to from its
 `◆ delegated to @…` line, `Ctrl-X ↓`, `←` / `→` or `↑` / `↓`, the pinned row names the
 subagent's own `▶ prompt` or `● claude` turn at the top of the pane, and nothing
-of the session's — no status, no failed task. The row steps
+of the session's — no status, no failure. The row steps
 aside only while something else holds the pane: a quick reply you sent
 to that session is still in flight, when the reply's own turns take its place at
 the bottom of the transcript, or a `Ctrl-N` draft has replaced the transcript
 altogether. And it gives way to one
-thing: a background task that session started and that failed. Until you next
-write in the session, the pinned row quotes that failure instead of naming the turn
-(see *When a job you sent off fails* below).
+thing: a failure. Either a background task that session started and that failed,
+or a turn that ended in an API error, is quoted on the pinned row instead of naming
+the turn. A task failure stays until you next write in the session, a turn failure
+until any later turn (see *When a job you sent off fails* and *When a turn fails*
+below).
 
 The session's *status* in words is on the list row instead, as the word beside the
 badge, and in the preview's title (see *Readable transcript preview*). It reports
@@ -344,8 +346,9 @@ no age to state. With no turn to name, the status carries the age on its own,
 running or not: `live busy · 46m`. A reply stuck for most of an hour then looks
 different from one that began a moment ago. The age counts from when the session
 started, not from when it last changed state, and it stays off the status line at
-the bottom, which is only for what your last keypress did. A failed background
-task (below) still takes the whole row: no turn, status or age beside it.
+the bottom, which is only for what your last keypress did. A failure, whether a
+failed background task or a failed turn (below), still takes the whole row: no
+turn, status or age beside it.
 
 Because a session that's still running can't be plain-resumed, pressing `Enter`
 on one offers **Attach** (reconnect to a running background agent), **Fork**, or
@@ -398,7 +401,7 @@ first (or `(+3)` once you fold it); each fork's row shows `⑂` and its own name
 copy shows its id — `⑂ Review PR3`, `⑂ Review PR2`, `⑂ Review PR1`. The name
 comes before the message count, so on a narrow pane the count goes first and
 then the name is cut short, while a marker on the row (`[task failed]`,
-`[unbound]`, `[hidden]`) stays whole; a wider pane (`Shift-→`) shows the whole
+`[turn failed]`, `[unbound]`, `[hidden]`) stays whole; a wider pane (`Shift-→`) shows the whole
 name. The fork's id is still one `Ctrl-X y` away. The stack sits where its newest activity puts it, so a
 session whose forks are busy right now stays near the top of the list, even though
 the top row's own time can be older than the rows below it. Only forks snapback
@@ -458,6 +461,31 @@ first prompt.
 
 It's a marker and nothing more — no key, and it changes nothing. A job that was
 stopped or killed isn't marked, only one that failed.
+
+**When a turn fails.** If the network drops or the login lapses, Claude Code
+writes an error into the session in place of its answer (`API Error: Can't reach
+the API server …`, `Not logged in · Please run /login`, `Failed to
+authenticate: …`), and a background agent can stay alive and idle behind it, which
+the board reads as `needs input`, the same as a clean finish. snapback marks the
+row `[turn failed]` while that error is the session's latest turn, and the preview
+leads with Claude Code's own text, word for word, with the time of the error:
+
+```text
+turn failed at 2026-12-08 10:28: API Error: Can't reach the API server — check your internet or DNS (ENOTFOUND)
+```
+
+The mark clears on the session's next turn of any kind: your `continue`, or any
+later reply. It sits in the same place as `[task failed]`, in the same color, and
+a session carries one of the two: when both stand, the one that came later wins,
+and the other shows again once it clears. Two consequences worth knowing: a
+session that ended on an error long ago is marked as soon as snapback reads it,
+and when a background-task notice arrives after the error, the notice itself
+counts as a later turn and clears the mark even though the failed work never
+resumed (nothing is wrongly flagged). If that notice reports a failed task, the row
+shows `[task failed]` instead; a completed one leaves no mark, unless an earlier
+failed-task notice still stands. A background copy of the session carries the
+mark over until its own first turn. It's a marker only: the agent's status badge
+and every key behave as before.
 
 **Hand an agent a job and stay put.** `Ctrl-N` starts a fresh session in the
 folder you launched from. If you keep Claude Code agents defined, it offers a

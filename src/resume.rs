@@ -1220,7 +1220,7 @@ mod tests {
             background: false,
             has_agent_name: false,
             has_agent_setting: false,
-            failed_task: None,
+            failure: None,
             custom_title: None,
             task_ledger: Default::default(),
         };
@@ -1326,7 +1326,7 @@ mod tests {
             background: false,
             has_agent_name: false,
             has_agent_setting: false,
-            failed_task: None,
+            failure: None,
             custom_title: None,
             task_ledger: Default::default(),
         };
@@ -1359,7 +1359,7 @@ mod tests {
             background: false,
             has_agent_name: false,
             has_agent_setting: false,
-            failed_task: None,
+            failure: None,
             custom_title: None,
             task_ledger: Default::default(),
         };
@@ -2708,7 +2708,7 @@ mod tests {
             background: false,
             has_agent_name: false,
             has_agent_setting: false,
-            failed_task: None,
+            failure: None,
             custom_title: None,
             task_ledger: Default::default(),
         };
