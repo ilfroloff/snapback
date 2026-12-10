@@ -274,10 +274,13 @@ one place.
   that same name or description when the list is filtered, never in render, and
   orders what matches by where it landed (name start, elsewhere in the name, a
   path's folder component, description only — a word-start hit just below the
-  substring hits of its tier), an order that is the pick list's alone and that ONE
-  function, `complete::rank`, decides for every row; a top-level `@` merges its
-  agents into its entries by that order, an agent ahead of an entry of the SAME
-  tier ([DOMAIN.md](docs/agents/DOMAIN.md#how-the-letters-narrow-the-list)). The
+  substring hits of its tier) and, WITHIN a tier, by COVERAGE: the share of the
+  row's marked text its marks cover, higher first, a tie keeping the source's
+  order. That order is the pick list's alone and that ONE function,
+  `complete::rank`, decides for every row (its tier and its coverage); a
+  top-level `@` merges its agents into its entries by TIER alone, never by
+  coverage, an agent ahead of an entry of the SAME tier
+  ([DOMAIN.md](docs/agents/DOMAIN.md#how-the-letters-narrow-the-list)). The
   WORD-START rule (`SearchIndex::word_start_hit`) lives in `src/search.rs` too,
   and only the pick list reaches it: `set_atoms` ALONE compiles it and nothing
   else reads it — the filter, `admits` and both marking rules stay substring, so
